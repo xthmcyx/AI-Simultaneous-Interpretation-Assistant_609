@@ -1,0 +1,75 @@
+# AI Simultaneous Interpretation Assistant - Default Configuration
+
+# Audio settings
+audio:
+  default_source: mic  # mic or system
+  sample_rate: 16000    # 16kHz for Whisper
+  chunk_size: 1024       # Samples per callback
+  buffer_capacity_seconds: 15
+
+# ASR settings
+asr:
+  engine: faster_whisper
+  model_size: distil-large-v3  # tiny, base, small, medium, large-v3, turbo, distil-large-v3
+  device: cpu
+  compute_type: int8  # int8 for CPU, float16 for GPU
+  language: en
+  beam_size: 5
+  vad_enabled: true
+  vad_aggressiveness: 2  # 0-3, higher = more aggressive filtering
+
+# Streaming ASR settings
+streaming:
+  min_chunk_size: 1.0       # Minimum audio chunk size in seconds
+  max_segment_length: 15.0  # Maximum segment length before forced commit
+  commit_threshold: 2       # LocalAgreement: consecutive passes before commit
+
+# Translation settings
+translation:
+  engine: openai  # openai or anthropic
+  model: gpt-4o-mini
+  source_lang: en
+  target_lang: zh
+  streaming: true
+  max_tokens: 200
+  temperature: 0.3
+
+# API keys (override via environment variables)
+api:
+  openai:
+    api_key: ""
+    base_url: https://api.openai.com/v1
+  anthropic:
+    api_key: ""
+
+# TTS settings
+tts:
+  enabled: false
+  engine: edge_tts
+  voice: zh-CN-XiaoxiaoNeural
+  rate: "+10%"  # Slightly faster than normal
+  volume: "+0%"
+
+# Correction settings
+correction:
+  enabled: true
+  check_interval: 3        # Check every N new segments
+  context_window: 8        # Max segments to include in correction context
+  confidence_threshold: 0.7 # Minimum confidence to apply correction
+
+# GUI settings
+gui:
+  theme: dark
+  overlay_opacity: 0.85
+  overlay_font_size: 18
+  overlay_position: bottom  # top, bottom, or custom
+  max_history_segments: 20
+  hotkeys:
+    toggle_overlay: "Ctrl+Shift+H"
+    toggle_tts: "Ctrl+Shift+T"
+    pause_resume: "Ctrl+Shift+P"
+
+# Logging
+logging:
+  level: INFO
+  file_enabled: true
