@@ -216,3 +216,24 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ── Project-specific ─────────────────────────────────────
+
+# Downloaded Whisper models (large files)
+models/
+
+# Application logs
+logs/
+
+# TTS temporary audio files
+*.mp3
+*.wav
+
+# User config overrides
+config/user_config.yaml
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
