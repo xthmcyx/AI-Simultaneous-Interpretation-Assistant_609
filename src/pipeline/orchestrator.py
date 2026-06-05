@@ -14,6 +14,7 @@ from enum import Enum
 from ..audio.capture import AudioCapture, AudioSource
 from ..asr.iflytek_engine import IFlytekRTASREngine
 from ..asr.sapi_engine import WindowsSAPIEngine
+from ..asr.voice_typing_engine import VoiceTypingEngine
 from ..asr.engine import ASRSegment
 from ..translation.llm_engine import LLMTranslationEngine
 from ..translation.engine import TranslationResult
@@ -112,10 +113,13 @@ class PipelineOrchestrator:
         elif engine_type == "sapi":
             return WindowsSAPIEngine(language=config.asr_language)
 
+        elif engine_type == "voice_typing":
+            return VoiceTypingEngine(language=config.asr_language)
+
         else:
             raise ValueError(
                 f"Unknown ASR engine: '{engine_type}'. "
-                f"Supported engines: iflytek, sapi"
+                f"Supported engines: iflytek, sapi, voice_typing"
             )
 
     def set_callbacks(
@@ -147,7 +151,7 @@ class PipelineOrchestrator:
         try:
             # 1. Initialize audio capture (skip for SAPI — manages own mic)
             self.audio_capture = None
-            if config.asr_engine != "sapi":
+            if config.asr_engine not in ("sapi", "voice_typing"):
                 self.audio_capture = AudioCapture(
                     source=source,
                     sample_rate=16000,
@@ -213,7 +217,7 @@ class PipelineOrchestrator:
             # 6. Start subsystems in CORRECT order:
             #    a) ASR model first (heavy, blocking)
             #    b) Audio capture BEFORE ASR processing thread
-            #       (skip audio capture for SAPI — manages own mic)
+            #       (skip audio capture for SAPI / voice_typing — manage own input)
             #    c) ASR processing thread LAST (reads from audio buffer)
             self.streaming_asr.start()
             if self.audio_capture:
@@ -394,7 +398,7 @@ class PipelineOrchestrator:
         """Start the ASR audio-feeder thread.
 
         For iflytek: feeds audio from capture buffer to ASR in 0.5s chunks.
-        For SAPI: periodically collects results (SAPI manages its own mic).
+        For SAPI / voice_typing: periodically collects results.
         """
         def asr_loop():
             logger.info("ASR audio-feeder thread started")
@@ -413,7 +417,7 @@ class PipelineOrchestrator:
                         else:
                             time.sleep(0.05)
                     else:
-                        # SAPI engine — no audio feeding needed, collect periodically
+                        # SAPI / voice_typing — no audio feeding needed, collect periodically
                         if self.streaming_asr:
                             self.streaming_asr.collect_results()
                         time.sleep(0.5)
