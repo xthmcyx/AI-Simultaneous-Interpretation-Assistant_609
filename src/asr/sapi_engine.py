@@ -200,44 +200,51 @@ class WindowsSAPIEngine(ASREngine):
                     audio_inputs.Item(0).GetDescription(),
                 )
 
-            # Create recognition context (raw, no events yet)
+            # Create recognition context
             raw_reco_ctx = self._recognizer.CreateRecoContext()
 
-            # ── Patch win32com.WithEvents for Python 3.13+ ──────
-            # On Python 3.13, creating a class with duplicate bases
-            # raises TypeError. DispatchWithEvents uses
-            #   type('C', (disp_cls, sink_cls, sink_cls), ...)
-            # which triggers this. Work: use WithEvents (only 2 bases).
-            _original_with_events = win32com.client.WithEvents
+            # ── Build a minimal events-on-dispatch proxy ──────
+            # On Python 3.13 pywin32, DispatchWithEvents / WithEvents
+            # both fail (duplicate-base TypeError or COM-setattr issues).
+            # We build a tiny proxy that merges COM dispatch + event sink.
+            events_sink = _SapiEventSink(self)
+            dispatch_class = raw_reco_ctx.__class__
 
-            def _patched_with_events(disp, user_event):
-                disp_class = disp.__class__
-                events_class = user_event.__class__
-                # Avoid duplicate base: (disp_class, events_class)
-                result_class = type(
-                    "COMEventClass",
-                    (disp_class, events_class),
-                    {"__setattr__": win32com.client.EventsProxy.__setattr__},
-                )
-                result_class.__init__ = win32com.client.EventsProxy.__init__
-                result_class.__del__ = win32com.client.EventsProxy.__del__
-                result_class.__getattr__ = win32com.client.EventsProxy.__getattr__
-                result_class.__setattr__ = win32com.client.EventsProxy.__setattr__
-                return result_class(disp)
+            class _Proxy(dispatch_class):
+                """Minimal COM+events proxy.
 
-            win32com.client.WithEvents = _patched_with_events
+                COM method calls forward to the raw dispatch object.
+                Event handler methods are looked up on *this* instance
+                first (so OnRecognition on events_sink wins), then
+                fall through to the COM object.
+                """
 
-            try:
-                # Wire COM events via patched WithEvents
-                sink = _SapiEventSink(self)
-                self._events_proxy = win32com.client.WithEvents(
-                    raw_reco_ctx, sink
-                )
-                # Give the EventsProxy a harmless close() so __del__ doesn't blow up
-                self._events_proxy.close = lambda: None
-            finally:
-                # Restore original
-                win32com.client.WithEvents = _original_with_events
+                def __init__(self, dispatch_obj):
+                    self.__dict__["_dispatch_obj_"] = dispatch_obj
+
+                def __getattr__(self, attr):
+                    # Check for event handlers first
+                    try:
+                        sub = object.__getattribute__(self, attr)
+                        return sub
+                    except AttributeError:
+                        pass
+                    # Fall back to COM dispatch
+                    return getattr(self._dispatch_obj_, attr)
+
+                def __setattr__(self, attr, value):
+                    # Store locally — never proxy to COM
+                    self.__dict__[attr] = value
+
+                def __del__(self):
+                    # No-op: SAPI cleans itself up; EventsProxy.close()
+                    # doesn't exist on ISpeechRecoContext
+                    pass
+
+            # Copy event-handler methods from the sink onto the proxy
+            _Proxy.OnRecognition = events_sink.OnRecognition
+
+            self._events_proxy = _Proxy(raw_reco_ctx)
 
             # Load dictation grammar via the wrapped proxy
             self._grammar = self._events_proxy.CreateGrammar()
