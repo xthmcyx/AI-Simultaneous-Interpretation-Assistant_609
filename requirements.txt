@@ -5,13 +5,9 @@ PyYAML>=6.0
 # Audio
 pyaudio>=0.2.12
 pyaudiowpatch>=0.2.0; sys_platform == "win32"
-# webrtcvad>=2.0.10  # Optional: VAD filtering (requires C compiler). VAD disabled gracefully if absent.
 
-# ASR
-faster-whisper>=1.0.0
-# Note: whisper_streaming (whisper_online) is not on PyPI.
-# Clone from https://github.com/ufal/whisper_streaming for optional enhanced streaming support.
-# The built-in streaming processor works without it.
+# ASR — iFlytek RTASR WebSocket
+websocket-client>=1.8.0
 
 # Translation APIs
 openai>=1.3.0

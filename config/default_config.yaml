@@ -9,20 +9,13 @@ audio:
 
 # ASR settings
 asr:
-  engine: faster_whisper
-  model_size: distil-large-v3  # tiny, base, small, medium, large-v3, turbo, distil-large-v3
-  device: cpu
-  compute_type: int8  # int8 for CPU, float16 for GPU
-  language: en
-  beam_size: 5
-  vad_enabled: true
-  vad_aggressiveness: 2  # 0-3, higher = more aggressive filtering
-
-# Streaming ASR settings
-streaming:
-  min_chunk_size: 1.0       # Minimum audio chunk size in seconds
-  max_segment_length: 15.0  # Maximum segment length before forced commit
-  commit_threshold: 2       # LocalAgreement: consecutive passes before commit
+  engine: iflytek               # ASR engine: iflytek
+  language: en_us               # Source language: en_us (English), zh_cn (Chinese)
+  iflytek:
+    app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
+    api_key: ""                 # iFlytek API Key
+    api_secret: ""              # iFlytek API Secret
+    ws_url: "wss://rtasr.xfyun.cn/v1/ws"  # WebSocket endpoint
 
 # Translation settings
 translation:

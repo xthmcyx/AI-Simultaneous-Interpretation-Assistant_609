@@ -200,6 +200,22 @@ class SettingsDialog(QDialog):
         ag.setLayout(af)
         layout.addWidget(ag)
 
+        # iFlytek ASR
+        ig = QGroupBox("讯飞 iFlytek ASR")
+        ilf = QFormLayout()
+        self.iflytek_app_id_input = QLineEdit()
+        self.iflytek_app_id_input.setPlaceholderText("Your App ID from console.xfyun.cn")
+        ilf.addRow(_form_label("App ID:"), self.iflytek_app_id_input)
+        self.iflytek_api_key_input = QLineEdit()
+        self.iflytek_api_key_input.setPlaceholderText("Your API Key")
+        ilf.addRow(_form_label("API Key:"), self.iflytek_api_key_input)
+        self.iflytek_api_secret_input = QLineEdit()
+        self.iflytek_api_secret_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.iflytek_api_secret_input.setPlaceholderText("Your API Secret")
+        ilf.addRow(_form_label("API Secret:"), self.iflytek_api_secret_input)
+        ig.setLayout(ilf)
+        layout.addWidget(ig)
+
         layout.addStretch()
         sc.setWidget(content)
 
@@ -239,21 +255,12 @@ class SettingsDialog(QDialog):
         tab = QWidget()
         layout = QFormLayout(tab)
 
-        self.asr_model_combo = QComboBox()
-        self.asr_model_combo.addItems([
-            "tiny", "base", "small", "medium", "distil-large-v3", "turbo",
+        self.asr_language_combo = QComboBox()
+        self.asr_language_combo.addItems([
+            "en_us", "zh_cn",
         ])
-        self.asr_model_combo.setCurrentText("distil-large-v3")
-        layout.addRow(_form_label("Whisper Model:"), self.asr_model_combo)
-
-        self.compute_type_combo = QComboBox()
-        self.compute_type_combo.addItems(["int8", "float16", "float32"])
-        self.compute_type_combo.setCurrentText("int8")
-        layout.addRow(_form_label("Precision:"), self.compute_type_combo)
-
-        self.vad_checkbox = QCheckBox("VAD")
-        self.vad_checkbox.setChecked(True)
-        layout.addRow(_form_label(""), self.vad_checkbox)
+        self.asr_language_combo.setCurrentText("en_us")
+        layout.addRow(_form_label("ASR Language:"), self.asr_language_combo)
 
         return tab
 
@@ -288,10 +295,13 @@ class SettingsDialog(QDialog):
         self.zhipu_key_input.setText(config.zhipu_api_key)
         self.zhipu_url_input.setText(config.zhipu_base_url)
 
+        self.iflytek_app_id_input.setText(config.iflytek_app_id)
+        self.iflytek_api_key_input.setText(config.iflytek_api_key)
+        self.iflytek_api_secret_input.setText(config.iflytek_api_secret)
+
         self.translation_engine_combo.setCurrentText(config.translation_provider)
         self.model_combo.setCurrentText(config.translation_model)
-        self.asr_model_combo.setCurrentText(config.asr_model_size)
-        self.compute_type_combo.setCurrentText(config.asr_compute_type)
+        self.asr_language_combo.setCurrentText(config.asr_language)
 
         tts_enabled = str(config.get("tts.enabled", "false")).lower() == "true"
         self.tts_enabled_checkbox.setChecked(tts_enabled)
@@ -323,9 +333,13 @@ class SettingsDialog(QDialog):
                 "temperature": float(self.temperature_combo.currentText()),
             },
             "asr": {
-                "model_size": self.asr_model_combo.currentText(),
-                "compute_type": self.compute_type_combo.currentText(),
-                "vad_enabled": self.vad_checkbox.isChecked(),
+                "engine": "iflytek",
+                "language": self.asr_language_combo.currentText(),
+                "iflytek": {
+                    "app_id": self.iflytek_app_id_input.text(),
+                    "api_key": self.iflytek_api_key_input.text(),
+                    "api_secret": self.iflytek_api_secret_input.text(),
+                },
             },
             "tts": {
                 "enabled": self.tts_enabled_checkbox.isChecked(),

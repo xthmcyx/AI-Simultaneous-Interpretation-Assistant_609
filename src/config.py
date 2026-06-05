@@ -61,9 +61,11 @@ class Config:
             "DEEPSEEK_BASE_URL": "api.deepseek.base_url",
             "ZHIPU_API_KEY": "api.zhipu.api_key",
             "ZHIPU_BASE_URL": "api.zhipu.base_url",
-            "ASR_MODEL": "asr.model_size",
-            "ASR_DEVICE": "asr.device",
-            "ASR_COMPUTE_TYPE": "asr.compute_type",
+            "IFLYTEK_APP_ID": "asr.iflytek.app_id",
+            "IFLYTEK_API_KEY": "asr.iflytek.api_key",
+            "IFLYTEK_API_SECRET": "asr.iflytek.api_secret",
+            "ASR_ENGINE": "asr.engine",
+            "ASR_LANGUAGE": "asr.language",
             "AUDIO_SOURCE": "audio.default_source",
             "TTS_VOICE": "tts.voice",
         }
@@ -122,16 +124,30 @@ class Config:
         return self.get("api.zhipu.base_url", "https://open.bigmodel.cn/api/paas/v4")
 
     @property
-    def asr_model_size(self) -> str:
-        return self.get("asr.model_size", "distil-large-v3")
+    def asr_engine(self) -> str:
+        """Return the ASR engine type: iflytek."""
+        return self.get("asr.engine", "iflytek")
 
     @property
-    def asr_device(self) -> str:
-        return self.get("asr.device", "cpu")
+    def asr_language(self) -> str:
+        """Return the ASR source language code (e.g. en_us, zh_cn)."""
+        return self.get("asr.language", "en_us")
 
     @property
-    def asr_compute_type(self) -> str:
-        return self.get("asr.compute_type", "int8")
+    def iflytek_app_id(self) -> str:
+        return self.get("asr.iflytek.app_id", "")
+
+    @property
+    def iflytek_api_key(self) -> str:
+        return self.get("asr.iflytek.api_key", "")
+
+    @property
+    def iflytek_api_secret(self) -> str:
+        return self.get("asr.iflytek.api_secret", "")
+
+    @property
+    def iflytek_ws_url(self) -> str:
+        return self.get("asr.iflytek.ws_url", "wss://rtasr.xfyun.cn/v1/ws")
 
     @property
     def translation_model(self) -> str:

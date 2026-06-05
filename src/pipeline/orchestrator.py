@@ -12,7 +12,7 @@ from typing import Optional, Callable
 from enum import Enum
 
 from ..audio.capture import AudioCapture, AudioSource
-from ..asr.streaming_processor import StreamingASRProcessor
+from ..asr.iflytek_engine import IFlytekRTASREngine
 from ..asr.engine import ASRSegment
 from ..translation.llm_engine import LLMTranslationEngine
 from ..translation.engine import TranslationResult
@@ -125,16 +125,22 @@ class PipelineOrchestrator:
             )
             self.audio_capture.set_error_callback(self._handle_error)
 
-            # 2. Initialize streaming ASR
-            self.streaming_asr = StreamingASRProcessor(
-                model_size=config.asr_model_size,
-                device=config.asr_device,
-                compute_type=config.asr_compute_type,
-                language=config.get("asr.language", "en"),
-                vad_enabled=config.get("asr.vad_enabled", True),
+            # 2. Initialize streaming ASR (iFlytek RTASR)
+            if not config.iflytek_app_id or not config.iflytek_api_key or not config.iflytek_api_secret:
+                raise RuntimeError(
+                    "iFlytek credentials not configured.\n"
+                    "Please set App ID, API Key, and API Secret in Settings → 讯飞 iFlytek ASR."
+                )
+            self.streaming_asr = IFlytekRTASREngine(
+                app_id=config.iflytek_app_id,
+                api_key=config.iflytek_api_key,
+                api_secret=config.iflytek_api_secret,
+                language=config.asr_language,
+                ws_url=config.iflytek_ws_url,
             )
             self.streaming_asr.set_segment_callback(self._on_asr_segment)
             self.streaming_asr.set_partial_callback(self._on_asr_partial)
+            self.streaming_asr.set_error_callback(self._handle_error)
 
             # 3. Initialize translation engine
             self.translation_engine = LLMTranslationEngine(
@@ -382,7 +388,7 @@ class PipelineOrchestrator:
                         )
                         if len(audio) > 0:
                             latency_tracker.start("asr")
-                            self.streaming_asr.add_audio(audio)
+                            self.streaming_asr.feed_audio(audio)
                             # Collect any completed segments (non-blocking)
                             segments = self.streaming_asr.collect_results()
                         else:

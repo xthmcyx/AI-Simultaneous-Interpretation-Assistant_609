@@ -8,7 +8,7 @@
 
 ## ✨ 功能特性
 
-- **🎤 实时语音识别** — 基于 Faster-Whisper 的流式 ASR，支持麦克风和系统音频采集
+- **🎤 实时语音识别** — 基于科大讯飞(RTASR)的流式 ASR，<300ms 首字延迟，支持英/中识别
 - **🔄 AI 智能翻译** — 使用 GPT-4o / Claude 进行流式英译中，保持口语化自然流畅
 - **📺 悬浮字幕** — 半透明、始终置顶的字幕覆盖层，边看视频边看翻译
 - **🔊 语音输出** — 可选 TTS 语音朗读中文翻译（Edge TTS，免费高音质）
@@ -23,7 +23,7 @@
 ## 🏗️ 架构
 
 ```
-麦克风/系统音频 → RingBuffer → VAD → 流式 ASR (Faster-Whisper)
+麦克风/系统音频 → RingBuffer → 流式 ASR (iFlytek RTASR)
                                           │
                   ┌───────────────────────┘
                   ▼
@@ -67,13 +67,17 @@ pip install pyaudiowpatch
 ### 配置
 
 1. 打开应用后点击 **⚙️ 设置 Settings**
-2. 填入 OpenAI API Key（或 Anthropic API Key 作为备选）
-3. 选择 Whisper 模型大小（推荐 `distil-large-v3` 平衡速度与精度）
+2. 填入 OpenAI API Key（或 DeepSeek / 智谱 / Anthropic API Key 作为翻译提供商）
+3. 填入**讯飞 iFlytek** ASR 凭据（App ID、API Key、API Secret，从 [讯飞开放平台控制台](https://console.xfyun.cn/app/myapp) 获取，创建"实时语音转写"应用）
+4. 选择 ASR 语言（en_us 为英语，zh_cn 为中文）
 
 或者设置环境变量：
 ```bash
 set OPENAI_API_KEY=sk-your-key-here
 set OPENAI_BASE_URL=https://api.openai.com/v1
+set IFLYTEK_APP_ID=your-app-id
+set IFLYTEK_API_KEY=your-api-key
+set IFLYTEK_API_SECRET=your-api-secret
 ```
 
 ### 运行
@@ -115,8 +119,7 @@ python -m src.main
 │   │   └── ring_buffer.py          # 环形缓冲区
 │   ├── asr/                        # 语音识别模块
 │   │   ├── engine.py               # ASR 抽象基类
-│   │   ├── faster_whisper_engine.py # Faster-Whisper 封装
-│   │   └── streaming_processor.py  # 流式+VAD处理器
+│   │   └── iflytek_engine.py       # 讯飞 RTASR WebSocket 引擎
 │   ├── translation/                # 翻译模块
 │   │   ├── engine.py               # 翻译抽象基类
 │   │   ├── llm_engine.py           # LLM 流式翻译
@@ -162,19 +165,18 @@ pytest tests/ -v
 
 | 组件 | 技术 | 说明 |
 |------|------|------|
-| ASR | Faster-Whisper + whisper-online | CTranslate2 加速，CPU 优化 |
-| 翻译 | GPT-4o-mini / Claude | 流式输出，口语化翻译 |
+| ASR | 讯飞 RTASR | WebSocket 流式实时识别 |
+| VAD | 讯飞服务端 VAD | 自动静音检测断句 |
+| 翻译 | GPT-4o-mini / DeepSeek / GLM-4 | 流式输出，口语化翻译 |
 | TTS | Edge TTS | 免费微软神经网络语音 |
-| VAD | WebRTC VAD | 过滤静音，节省算力 |
 | GUI | PyQt6 | 原生桌面窗口，悬浮字幕 |
 | 音频 | PyAudio / WASAPI | 麦克风+系统音频捕获 |
 
 ## ⚠️ 注意事项
 
-1. **API 费用**：翻译功能调用 LLM API 会产生费用。推荐使用 gpt-4o-mini 控制成本。
-2. **网络要求**：依赖云 API（翻译+TTS），需要稳定的网络连接。
-3. **CPU 性能**：Whisper 模型在 CPU 上运行，建议至少 4 核 CPU。
-4. **系统音频**：捕获系统音频需要 WASAPI 回环设备（Windows）或虚拟音频设备。
+1. **API 费用**：翻译功能调用 LLM API 会产生费用。推荐使用 gpt-4o-mini 控制成本。讯飞 ASR 按量计费，免费额度详见 xfyun.cn。
+2. **网络要求**：依赖云 API（ASR+翻译+TTS），需要稳定的网络连接。
+3. **系统音频**：捕获系统音频需要 WASAPI 回环设备（Windows）或虚拟音频设备。
 
 ## 📄 许可证
 
