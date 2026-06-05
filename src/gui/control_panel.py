@@ -23,6 +23,7 @@ class ControlPanel(QWidget):
     tts_toggled = pyqtSignal(bool)
     correction_toggled = pyqtSignal(bool)
     source_changed = pyqtSignal(object)  # AudioSource
+    quit_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -101,6 +102,12 @@ class ControlPanel(QWidget):
         self.settings_btn.setObjectName("secondary")
         self.settings_btn.clicked.connect(self.settings_clicked.emit)
         layout.addWidget(self.settings_btn)
+
+        # ── Quit Button ───────────────────────────────────
+        self.quit_btn = QPushButton("❌ 退出 Quit")
+        self.quit_btn.setObjectName("secondary")
+        self.quit_btn.clicked.connect(self.quit_clicked.emit)
+        layout.addWidget(self.quit_btn)
 
         # ── Status ───────────────────────────────────────
         self.status_indicator = StatusIndicator()

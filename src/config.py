@@ -48,6 +48,10 @@ class Config:
             "OPENAI_API_KEY": "api.openai.api_key",
             "OPENAI_BASE_URL": "api.openai.base_url",
             "ANTHROPIC_API_KEY": "api.anthropic.api_key",
+            "DEEPSEEK_API_KEY": "api.deepseek.api_key",
+            "DEEPSEEK_BASE_URL": "api.deepseek.base_url",
+            "ZHIPU_API_KEY": "api.zhipu.api_key",
+            "ZHIPU_BASE_URL": "api.zhipu.base_url",
             "ASR_MODEL": "asr.model_size",
             "ASR_DEVICE": "asr.device",
             "ASR_COMPUTE_TYPE": "asr.compute_type",
@@ -93,6 +97,22 @@ class Config:
         return self.get("api.anthropic.api_key", "")
 
     @property
+    def deepseek_api_key(self) -> str:
+        return self.get("api.deepseek.api_key", "")
+
+    @property
+    def deepseek_base_url(self) -> str:
+        return self.get("api.deepseek.base_url", "https://api.deepseek.com/v1")
+
+    @property
+    def zhipu_api_key(self) -> str:
+        return self.get("api.zhipu.api_key", "")
+
+    @property
+    def zhipu_base_url(self) -> str:
+        return self.get("api.zhipu.base_url", "https://open.bigmodel.cn/api/paas/v4")
+
+    @property
     def asr_model_size(self) -> str:
         return self.get("asr.model_size", "distil-large-v3")
 
@@ -107,6 +127,19 @@ class Config:
     @property
     def translation_model(self) -> str:
         return self.get("translation.model", "gpt-4o-mini")
+
+    @property
+    def translation_provider(self) -> str:
+        """Return the translation provider: openai, anthropic, deepseek, zhipu, or openai_compatible."""
+        return self.get("translation.engine", "openai")
+
+    @property
+    def translation_temperature(self) -> float:
+        return float(self.get("translation.temperature", "0.3"))
+
+    @property
+    def translation_max_tokens(self) -> int:
+        return int(self.get("translation.max_tokens", "200"))
 
     @property
     def tts_voice(self) -> str:

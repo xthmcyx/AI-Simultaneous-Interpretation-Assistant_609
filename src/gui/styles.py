@@ -3,17 +3,17 @@
 # Color palettes
 DARK_THEME = {
     "bg_primary": "#1a1a2e",
-    "bg_secondary": "#16213e",
+    "bg_secondary": "#1e2a4a",
     "bg_tertiary": "#0f3460",
-    "bg_overlay": "rgba(26, 26, 46, 0.85)",
-    "text_primary": "#e8e8e8",
-    "text_secondary": "#a0a0b0",
+    "bg_overlay": "rgba(20, 20, 40, 0.92)",
+    "text_primary": "#f0f0f5",
+    "text_secondary": "#c8c8d4",
     "accent": "#e94560",
     "accent_hover": "#ff6b81",
     "success": "#2ed573",
     "warning": "#ffa502",
     "error": "#ff4757",
-    "border": "#2a2a4a",
+    "border": "#3a3a5a",
     "highlight": "rgba(233, 69, 96, 0.3)",
 }
 
@@ -55,7 +55,7 @@ def get_main_stylesheet(is_dark: bool = True) -> str:
 
     QWidget {{
         font-family: "{FONT_FAMILY}";
-        font-size: 13px;
+        font-size: 14px;
     }}
 
     QPushButton {{
@@ -63,9 +63,9 @@ def get_main_stylesheet(is_dark: bool = True) -> str:
         color: white;
         border: none;
         border-radius: 6px;
-        padding: 8px 20px;
+        padding: 10px 22px;
         font-weight: bold;
-        font-size: 13px;
+        font-size: 14px;
     }}
 
     QPushButton:hover {{

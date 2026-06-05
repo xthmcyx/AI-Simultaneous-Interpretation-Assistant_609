@@ -4,10 +4,20 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QLineEdit, QComboBox, QCheckBox, QPushButton,
     QGroupBox, QLabel, QTabWidget, QWidget, QMessageBox,
+    QScrollArea,
 )
 from PyQt6.QtCore import Qt
 
 from ..config import config
+
+
+def _form_label(text: str) -> str:
+    """Return a colored label string for QFormLayout.
+
+    QSS on QLabel doesn't always propagate inside QFormLayout addRow(),
+    so we use a rich-text span to force the accent color.
+    """
+    return f'<span style="color:#7ec8e3;font-weight:bold;">{text}</span>'
 
 
 class SettingsDialog(QDialog):
@@ -19,11 +29,76 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(500)
         self.setMinimumHeight(450)
 
+        # Track which tune we're using so labels inside QFormLayout are visible
+        self._is_dark = config.get("gui.theme", "dark") == "dark"
+
         self._setup_ui()
         self._load_settings()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
+
+        # ── Fix: make QFormLayout row labels visible ──────────
+        # QSS color inheritance fails for labels inside QFormLayout on some
+        # PyQt6/Windows combinations. We force it with a bright accent color.
+        self.setStyleSheet("""
+            QLabel {
+                color: #7ec8e3;
+                font-weight: bold;
+            }
+            QGroupBox::title {
+                color: #7ec8e3;
+                font-weight: bold;
+            }
+            QLineEdit {
+                color: #ffffff;
+                background-color: #2a2a40;
+                border: 1px solid #4a4a6a;
+                border-radius: 4px;
+                padding: 6px 10px;
+            }
+            QLineEdit::placeholder {
+                color: #8888aa;
+            }
+            QComboBox {
+                color: #ffffff;
+                background-color: #2a2a40;
+                border: 1px solid #4a4a6a;
+                border-radius: 4px;
+                padding: 5px 10px;
+            }
+            QCheckBox {
+                color: #ffffff;
+            }
+            QTabWidget::pane {
+                background-color: #1a1a2e;
+                border: 1px solid #3a3a5a;
+            }
+            QTabBar::tab {
+                background-color: #16213e;
+                color: #c8c8d4;
+                padding: 8px 16px;
+                border: 1px solid #3a3a5a;
+            }
+            QTabBar::tab:selected {
+                background-color: #1a1a2e;
+                color: #7ec8e3;
+            }
+            QTabBar::tab:hover {
+                color: #ffffff;
+            }
+            QGroupBox {
+                color: #7ec8e3;
+                border: 1px solid #3a3a5a;
+                border-radius: 6px;
+                margin-top: 12px;
+                padding-top: 16px;
+            }
+            QScrollArea {
+                border: none;
+                background: transparent;
+            }
+        """)
 
         # Tabs
         tabs = QTabWidget()
@@ -63,37 +138,67 @@ class SettingsDialog(QDialog):
 
     def _create_api_tab(self) -> QWidget:
         tab = QWidget()
-        layout = QVBoxLayout(tab)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        content = QWidget()
+        layout = QVBoxLayout(content)
 
         # OpenAI
-        openai_group = QGroupBox("OpenAI API")
-        openai_form = QFormLayout()
-
+        og = QGroupBox("OpenAI")
+        of = QFormLayout()
         self.openai_key_input = QLineEdit()
         self.openai_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.openai_key_input.setPlaceholderText("sk-...")
-        openai_form.addRow("API Key:", self.openai_key_input)
-
+        of.addRow(_form_label("API Key:"), self.openai_key_input)
         self.openai_url_input = QLineEdit()
         self.openai_url_input.setPlaceholderText("https://api.openai.com/v1")
-        openai_form.addRow("Base URL:", self.openai_url_input)
+        of.addRow(_form_label("Base URL:"), self.openai_url_input)
+        og.setLayout(of)
+        layout.addWidget(og)
 
-        openai_group.setLayout(openai_form)
-        layout.addWidget(openai_group)
+        # DeepSeek
+        dg = QGroupBox("DeepSeek")
+        df = QFormLayout()
+        self.deepseek_key_input = QLineEdit()
+        self.deepseek_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.deepseek_key_input.setPlaceholderText("sk-...")
+        df.addRow(_form_label("API Key:"), self.deepseek_key_input)
+        self.deepseek_url_input = QLineEdit()
+        self.deepseek_url_input.setPlaceholderText("https://api.deepseek.com/v1")
+        df.addRow(_form_label("Base URL:"), self.deepseek_url_input)
+        dg.setLayout(df)
+        layout.addWidget(dg)
+
+        # Zhipu
+        zg = QGroupBox("Zhipu (GLM)")
+        zf = QFormLayout()
+        self.zhipu_key_input = QLineEdit()
+        self.zhipu_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.zhipu_key_input.setPlaceholderText("your-api-key...")
+        zf.addRow(_form_label("API Key:"), self.zhipu_key_input)
+        self.zhipu_url_input = QLineEdit()
+        self.zhipu_url_input.setPlaceholderText("https://open.bigmodel.cn/api/paas/v4")
+        zf.addRow(_form_label("Base URL:"), self.zhipu_url_input)
+        zg.setLayout(zf)
+        layout.addWidget(zg)
 
         # Anthropic
-        anthropic_group = QGroupBox("Anthropic API (备选)")
-        anthropic_form = QFormLayout()
-
+        ag = QGroupBox("Anthropic")
+        af = QFormLayout()
         self.anthropic_key_input = QLineEdit()
         self.anthropic_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.anthropic_key_input.setPlaceholderText("sk-ant-...")
-        anthropic_form.addRow("API Key:", self.anthropic_key_input)
-
-        anthropic_group.setLayout(anthropic_form)
-        layout.addWidget(anthropic_group)
+        af.addRow(_form_label("API Key:"), self.anthropic_key_input)
+        ag.setLayout(af)
+        layout.addWidget(ag)
 
         layout.addStretch()
+        sc.setWidget(content)
+
+        outer = QVBoxLayout(tab)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(sc)
         return tab
 
     def _create_model_tab(self) -> QWidget:
@@ -101,23 +206,25 @@ class SettingsDialog(QDialog):
         layout = QFormLayout(tab)
 
         self.translation_engine_combo = QComboBox()
-        self.translation_engine_combo.addItems(["openai", "anthropic"])
-        layout.addRow("翻译引擎:", self.translation_engine_combo)
+        self.translation_engine_combo.addItems([
+            "openai", "deepseek", "zhipu", "anthropic", "openai_compatible",
+        ])
+        layout.addRow(_form_label("Engine:"), self.translation_engine_combo)
 
         self.model_combo = QComboBox()
         self.model_combo.addItems([
-            "gpt-4o-mini",
-            "gpt-4o",
-            "gpt-4.1-mini",
-            "claude-3-haiku-20240307",
-            "claude-sonnet-4-20250514",
+            "gpt-4o-mini", "gpt-4o", "gpt-4.1-mini",
+            "deepseek-chat", "deepseek-reasoner",
+            "glm-4-flash", "glm-4-plus", "glm-4-air",
+            "claude-3-haiku-20240307", "claude-sonnet-4-20250514",
         ])
-        layout.addRow("模型:", self.model_combo)
+        self.model_combo.setEditable(True)
+        layout.addRow(_form_label("Model:"), self.model_combo)
 
         self.temperature_combo = QComboBox()
         self.temperature_combo.addItems(["0.1", "0.2", "0.3", "0.5", "0.7"])
         self.temperature_combo.setCurrentText("0.3")
-        layout.addRow("翻译温度:", self.temperature_combo)
+        layout.addRow(_form_label("Temperature:"), self.temperature_combo)
 
         return tab
 
@@ -127,24 +234,19 @@ class SettingsDialog(QDialog):
 
         self.asr_model_combo = QComboBox()
         self.asr_model_combo.addItems([
-            "tiny",
-            "base",
-            "small",
-            "medium",
-            "distil-large-v3",
-            "turbo",
+            "tiny", "base", "small", "medium", "distil-large-v3", "turbo",
         ])
         self.asr_model_combo.setCurrentText("distil-large-v3")
-        layout.addRow("Whisper 模型:", self.asr_model_combo)
+        layout.addRow(_form_label("Whisper Model:"), self.asr_model_combo)
 
         self.compute_type_combo = QComboBox()
         self.compute_type_combo.addItems(["int8", "float16", "float32"])
         self.compute_type_combo.setCurrentText("int8")
-        layout.addRow("计算精度:", self.compute_type_combo)
+        layout.addRow(_form_label("Precision:"), self.compute_type_combo)
 
-        self.vad_checkbox = QCheckBox("启用语音活动检测 (VAD)")
+        self.vad_checkbox = QCheckBox("VAD")
         self.vad_checkbox.setChecked(True)
-        layout.addRow("", self.vad_checkbox)
+        layout.addRow(_form_label(""), self.vad_checkbox)
 
         return tab
 
@@ -152,25 +254,20 @@ class SettingsDialog(QDialog):
         tab = QWidget()
         layout = QFormLayout(tab)
 
-        self.tts_enabled_checkbox = QCheckBox("启用语音输出 (TTS)")
-        layout.addRow("", self.tts_enabled_checkbox)
+        self.tts_enabled_checkbox = QCheckBox("TTS")
+        layout.addRow(_form_label(""), self.tts_enabled_checkbox)
 
         self.tts_voice_combo = QComboBox()
         self.tts_voice_combo.addItems([
-            "zh-CN-XiaoxiaoNeural",
-            "zh-CN-YunxiNeural",
-            "zh-CN-YunjianNeural",
-            "zh-CN-XiaoyiNeural",
-            "zh-CN-YunyangNeural",
+            "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural",
+            "zh-CN-YunjianNeural", "zh-CN-XiaoyiNeural", "zh-CN-YunyangNeural",
         ])
-        layout.addRow("语音:", self.tts_voice_combo)
+        layout.addRow(_form_label("Voice:"), self.tts_voice_combo)
 
         self.tts_rate_combo = QComboBox()
-        self.tts_rate_combo.addItems([
-            "+20%", "+10%", "+5%", "+0%", "-5%", "-10%",
-        ])
+        self.tts_rate_combo.addItems(["+20%", "+10%", "+5%", "+0%", "-5%", "-10%"])
         self.tts_rate_combo.setCurrentText("+10%")
-        layout.addRow("语速:", self.tts_rate_combo)
+        layout.addRow(_form_label("Speed:"), self.tts_rate_combo)
 
         return tab
 
@@ -179,7 +276,12 @@ class SettingsDialog(QDialog):
         self.openai_key_input.setText(config.openai_api_key)
         self.openai_url_input.setText(config.openai_base_url)
         self.anthropic_key_input.setText(config.anthropic_api_key)
+        self.deepseek_key_input.setText(config.deepseek_api_key)
+        self.deepseek_url_input.setText(config.deepseek_base_url)
+        self.zhipu_key_input.setText(config.zhipu_api_key)
+        self.zhipu_url_input.setText(config.zhipu_base_url)
 
+        self.translation_engine_combo.setCurrentText(config.translation_provider)
         self.model_combo.setCurrentText(config.translation_model)
         self.asr_model_combo.setCurrentText(config.asr_model_size)
         self.compute_type_combo.setCurrentText(config.asr_compute_type)
@@ -190,7 +292,6 @@ class SettingsDialog(QDialog):
 
     def _save_settings(self):
         """Save settings (in-memory only; persistent storage TBD)."""
-        # Save to config object
         config._config["api"] = config._config.get("api", {})
         config._config["api"]["openai"] = {
             "api_key": self.openai_key_input.text(),
@@ -198,6 +299,14 @@ class SettingsDialog(QDialog):
         }
         config._config["api"]["anthropic"] = {
             "api_key": self.anthropic_key_input.text(),
+        }
+        config._config["api"]["deepseek"] = {
+            "api_key": self.deepseek_key_input.text(),
+            "base_url": self.deepseek_url_input.text(),
+        }
+        config._config["api"]["zhipu"] = {
+            "api_key": self.zhipu_key_input.text(),
+            "base_url": self.zhipu_url_input.text(),
         }
 
         config._config["translation"] = {

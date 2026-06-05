@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         self.control_panel.tts_toggled.connect(self._on_tts_toggle)
         self.control_panel.correction_toggled.connect(self._on_correction_toggle)
         self.control_panel.source_changed.connect(self._on_source_change)
+        self.control_panel.quit_clicked.connect(self._quit_app)
 
         left_layout.addWidget(self.control_panel)
         left_layout.addStretch()
@@ -102,7 +103,7 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(splitter)
 
         # Status bar
-        self.statusBar().showMessage("就绪 Ready - 点击 "开始" 启动同声传译")
+        self.statusBar().showMessage("就绪 Ready - 点按 Start 启动同声传译")
 
     def _setup_shortcuts(self):
         """Register global keyboard shortcuts."""
@@ -157,11 +158,16 @@ class MainWindow(QMainWindow):
 
     def _on_start(self, source: AudioSource):
         """Start the interpretation pipeline."""
-        if not config.openai_api_key and not config.anthropic_api_key:
+        if not any([
+            config.openai_api_key,
+            config.anthropic_api_key,
+            config.deepseek_api_key,
+            config.zhipu_api_key,
+        ]):
             QMessageBox.warning(
                 self,
                 "需要 API Key",
-                "请先在设置中配置 OpenAI 或 Anthropic API Key。\n"
+                "请先在设置中配置 OpenAI / Anthropic / DeepSeek / 智谱 API Key。\n"
                 "Please configure an API key in Settings first.",
             )
             self._on_settings()

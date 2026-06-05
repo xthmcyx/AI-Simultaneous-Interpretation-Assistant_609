@@ -141,7 +141,15 @@ class PipelineOrchestrator:
                 openai_api_key=config.openai_api_key,
                 openai_base_url=config.openai_base_url,
                 anthropic_api_key=config.anthropic_api_key,
+                deepseek_api_key=config.deepseek_api_key,
+                deepseek_base_url=config.deepseek_base_url,
+                zhipu_api_key=config.zhipu_api_key,
+                zhipu_base_url=config.zhipu_base_url,
                 model=config.translation_model,
+                provider=config.translation_provider,
+                temperature=config.translation_temperature,
+                max_tokens=config.translation_max_tokens,
+                prefer_provider=config.translation_provider,
             )
             self.sentence_accumulator.reset()
 
@@ -155,11 +163,24 @@ class PipelineOrchestrator:
 
             # 5. Initialize correction
             if self._correction_enabled:
+                # Determine which LLM client to use for corrections
+                correction_client = None
+                if self.translation_engine:
+                    # Prefer the primary provider's client
+                    provider = self.translation_engine.provider
+                    correction_client = self.translation_engine._openai_clients.get(provider)
+                    if not correction_client:
+                        # Fallback: first available OpenAI-compatible client
+                        for _name, _client in self.translation_engine._openai_clients.items():
+                            correction_client = _client
+                            break
+
                 self.corrector = ContextCorrector(
                     segment_store=self.segment_store,
-                    llm_client=self.translation_engine._openai_client if self.translation_engine else None,
+                    llm_client=correction_client,
                     check_interval=config.get("correction.check_interval", 3),
                     context_window=config.get("correction.context_window", 8),
+                    model=config.translation_model,
                 )
                 self.corrector.set_correction_callback(self._on_correction_applied)
                 self.corrector.start()
@@ -429,13 +450,18 @@ class PipelineOrchestrator:
         """Toggle correction on/off. Returns new state."""
         self._correction_enabled = not self._correction_enabled
         if self._correction_enabled and not self.corrector:
+            # Find an available LLM client for corrections
+            correction_client = None
+            if self.translation_engine:
+                provider = self.translation_engine.provider
+                correction_client = self.translation_engine._openai_clients.get(provider)
+                if not correction_client:
+                    for _name, _client in self.translation_engine._openai_clients.items():
+                        correction_client = _client
+                        break
             self.corrector = ContextCorrector(
                 segment_store=self.segment_store,
-                llm_client=(
-                    self.translation_engine._openai_client
-                    if self.translation_engine
-                    else None
-                ),
+                llm_client=correction_client,
             )
             self.corrector.set_correction_callback(self._on_correction_applied)
             self.corrector.start()

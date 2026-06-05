@@ -46,20 +46,23 @@ class ContextCorrector:
         check_interval: int = 3,
         context_window: int = 8,
         confidence_threshold: float = 0.7,
+        model: str = "gpt-4o-mini",
     ):
         """
         Args:
             segment_store: Rolling segment store for context.
-            llm_client: OpenAI/Anthropic async client for correction LLM calls.
+            llm_client: OpenAI-compatible async client for correction LLM calls.
             check_interval: Check for corrections every N new segments.
             context_window: Max segments to include in correction context.
             confidence_threshold: Minimum confidence to apply correction.
+            model: Model name for correction (defaults to a cheap model).
         """
         self.segment_store = segment_store
         self.llm_client = llm_client
         self.check_interval = check_interval
         self.context_window = context_window
         self.confidence_threshold = confidence_threshold
+        self.model = model
 
         self._running = False
         self._lock = threading.Lock()
@@ -135,7 +138,7 @@ class ContextCorrector:
         """Send correction prompt to LLM and get response."""
         try:
             response = await self.llm_client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=self.model,
                 messages=[
                     {
                         "role": "system",
