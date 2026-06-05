@@ -1,5 +1,6 @@
 """Tests for ASR engine components."""
 
+import json
 import pytest
 import numpy as np
 from unittest.mock import patch, MagicMock
@@ -87,10 +88,12 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
+            api_secret="test_secret",
         )
         assert not engine.is_running
         assert engine._app_id == "test_app"
         assert engine._api_key == "test_key"
+        assert engine._api_secret == "test_secret"
 
     def test_default_language(self):
         from src.asr.iflytek_engine import IFlytekRTASREngine
@@ -167,6 +170,154 @@ class TestIFlytekRTASREngine:
         engine._emit_partial("partial text")
         assert received == ["partial text"]
 
+    def test_iat_first_frame_has_common_block(self):
+        """Verify the first audio frame includes 'common' with app_id."""
+        import json as json_module
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="my_app_id",
+            api_key="test_key",
+            api_secret="test_secret",
+        )
+        engine._first_frame_in_session = True
+        engine._connected = True
+
+        # Create a mock WebSocket to capture the sent frame
+        sent_frames = []
+        mock_ws = MagicMock()
+        mock_ws.send = lambda data: sent_frames.append(data)
+        engine._ws = mock_ws
+
+        # Feed 1280 bytes of silence (one frame)
+        silence = b"\x00" * 1280
+        engine._send_audio_frame(silence)
+
+        assert len(sent_frames) == 1
+        frame = json_module.loads(sent_frames[0])
+        assert "common" in frame
+        assert frame["common"]["app_id"] == "my_app_id"
+        assert "business" in frame
+        assert frame["business"]["domain"] == "iat"
+        assert frame["business"]["language"] == "en_us"
+        assert "data" in frame
+        assert frame["data"]["status"] == 0
+
+    def test_iat_continuation_frame_no_common(self):
+        """Verify continuation frames do NOT have 'common' block."""
+        import json as json_module
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="my_app_id",
+            api_key="test_key",
+            api_secret="test_secret",
+        )
+        engine._first_frame_in_session = False  # already sent first frame
+        engine._connected = True
+
+        sent_frames = []
+        mock_ws = MagicMock()
+        mock_ws.send = lambda data: sent_frames.append(data)
+        engine._ws = mock_ws
+
+        silence = b"\x00" * 1280
+        engine._send_audio_frame(silence)
+
+        assert len(sent_frames) == 1
+        frame = json_module.loads(sent_frames[0])
+        assert "common" not in frame
+        assert "data" in frame
+        assert frame["data"]["status"] == 1
+
+    def test_iat_response_parsing(self):
+        """Verify IAT word-level response is parsed into text correctly."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+            api_secret="test_secret",
+        )
+        engine._connected = True
+        received_segments = []
+        engine.set_segment_callback(lambda seg: received_segments.append(seg))
+
+        # Simulate a final IAT response
+        iat_response = json.dumps({
+            "code": 0,
+            "message": "success",
+            "sid": "iat0001",
+            "data": {
+                "result": {
+                    "ws": [
+                        {"cw": [{"w": "hello", "wp": "n"}]},
+                        {"cw": [{"w": "world", "wp": "n"}]},
+                    ]
+                },
+                "status": 2,
+            },
+        })
+        engine._on_message(None, iat_response)
+
+        assert len(received_segments) == 1
+        assert received_segments[0].text == "hello world"
+        assert received_segments[0].is_final is True
+
+    def test_iat_partial_response(self):
+        """Verify IAT partial (status=1) response emits partial callback."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+            api_secret="test_secret",
+        )
+        engine._connected = True
+        partial_texts = []
+        engine.set_partial_callback(lambda text: partial_texts.append(text))
+
+        iat_response = json.dumps({
+            "code": 0,
+            "message": "success",
+            "sid": "iat0001",
+            "data": {
+                "result": {
+                    "ws": [
+                        {"cw": [{"w": "testing", "wp": "n"}]},
+                    ]
+                },
+                "status": 1,
+            },
+        })
+        engine._on_message(None, iat_response)
+
+        assert len(partial_texts) == 1
+        assert partial_texts[0] == "testing"
+
+    def test_iat_error_response(self):
+        """Verify IAT error response triggers error callback."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+            api_secret="test_secret",
+        )
+        engine._connected = True
+        errors = []
+        engine.set_error_callback(lambda msg: errors.append(msg))
+
+        iat_response = json.dumps({
+            "code": 10105,
+            "message": "illegal access",
+            "sid": "iat0001",
+        })
+        engine._on_message(None, iat_response)
+
+        assert len(errors) == 1
+        assert "10105" in errors[0]
+
     def test_start_stop_lifecycle_no_websocket(self):
         """start() should not crash even if WebSocket connection fails."""
         import sys
@@ -191,17 +342,20 @@ class TestIFlytekRTASREngine:
             assert not engine.is_running
 
     def test_auth_signature_generation(self):
-        """Verify signa signature is generated with correct format."""
-        from src.asr.iflytek_engine import _generate_auth_params
+        """Verify IAT auth signature is generated with correct format."""
+        from src.asr.iflytek_engine import _generate_iat_auth
 
-        params = _generate_auth_params(
-            app_id="test_app",
+        params = _generate_iat_auth(
             api_key="test_key",
+            api_secret="test_secret",
         )
-        assert "appid" in params
-        assert "ts" in params
-        assert "signa" in params
-        # signa should be base64-encoded
-        assert len(params["signa"]) > 0
-        # ts should be a numeric string (Unix timestamp)
-        assert params["ts"].isdigit()
+        assert "authorization" in params
+        assert "date" in params
+        assert "host" in params
+        assert params["host"] == "ws-api.xfyun.cn"
+        # authorization should be base64-encoded
+        assert len(params["authorization"]) > 0
+        # date should be RFC 1123 format
+        date_str = params["date"]
+        assert "GMT" in date_str
+        assert "," in date_str  # RFC 1123: "Wed, 05 Jun 2026 10:00:00 GMT"

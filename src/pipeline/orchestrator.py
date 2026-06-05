@@ -125,11 +125,11 @@ class PipelineOrchestrator:
             )
             self.audio_capture.set_error_callback(self._handle_error)
 
-            # 2. Initialize streaming ASR (iFlytek RTASR)
-            if not config.iflytek_app_id or not config.iflytek_api_key:
+            # 2. Initialize streaming ASR (iFlytek IAT)
+            if not config.iflytek_app_id or not config.iflytek_api_key or not config.iflytek_api_secret:
                 raise RuntimeError(
                     "iFlytek credentials not configured.\n"
-                    "Please set App ID and API Key in Settings → 讯飞 iFlytek ASR."
+                    "Please set App ID, API Key, and API Secret in Settings → 讯飞 iFlytek ASR."
                 )
             self.streaming_asr = IFlytekRTASREngine(
                 app_id=config.iflytek_app_id,

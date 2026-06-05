@@ -1,11 +1,10 @@
-"""iFlytek Real-Time ASR (RTASR) WebSocket engine.
+"""iFlytek IAT (Voice Dictation) WebSocket engine.
 
-Replaces local faster-whisper with iFlytek's cloud-based streaming speech
-recognition service. Uses WebSocket for real-time audio streaming and
-receives recognition results asynchronously.
+Real-time streaming speech recognition via iFlytek's IAT WebSocket API.
+Uses HMAC-SHA256 authentication and streams audio in 40ms int16 PCM frames.
 
 Requires: websocket-client>=1.8.0
-Credentials: App ID, API Key from https://console.xfyun.cn/
+Credentials: App ID, API Key, API Secret from https://console.xfyun.cn/
 """
 
 import base64
@@ -17,6 +16,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from email.utils import formatdate
 from typing import Optional, Callable
 from urllib.parse import urlencode
 
@@ -27,7 +27,9 @@ from .engine import ASREngine, ASRSegment
 logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────
-DEFAULT_WS_URL = "wss://rtasr.xfyun.cn/v1/ws"
+DEFAULT_WS_URL = "wss://ws-api.xfyun.cn/v2/iat"
+IAT_HOST = "ws-api.xfyun.cn"
+IAT_PATH = "/v2/iat"
 FRAME_SIZE_SAMPLES = 640       # 40ms at 16kHz
 FRAME_SIZE_BYTES = 1280        # 640 samples × 2 bytes (int16)
 SAMPLE_RATE = 16000
@@ -38,42 +40,61 @@ RECONNECT_MAX_RETRIES = 5      # Max consecutive reconnect attempts
 
 # ── Auth helper ───────────────────────────────────────────────────────
 
-def _generate_auth_params(app_id: str, api_key: str) -> dict:
-    """Generate authentication parameters for the WebSocket URL.
+def _generate_iat_auth(api_key: str, api_secret: str) -> dict:
+    """Generate IAT WebSocket URL authentication parameters.
 
-    Uses the standard iFlytek RTASR signature scheme:
-      baseString = appid + ts (ts = current Unix timestamp in seconds)
-      signa = Base64(HmacSHA1(MD5(baseString), apiKey))
+    Uses the iFlytek IAT HMAC-SHA256 signature scheme:
+      1. Generate RFC 1123 date string (GMT)
+      2. signature_origin = "host: ws-api.xfyun.cn\ndate: {date}\nGET /v2/iat HTTP/1.1"
+      3. signature = Base64(HmacSHA256(signature_origin, api_secret))
+      4. authorization = Base64(api_key="{key}", algorithm="hmac-sha256",
+                              headers="host date request-line", signature="{sig}")
+      5. Return URL query params {authorization, date, host}.
 
-    Returns a dict of query parameters {appid, ts, signa}.
+    Returns:
+        Dict with keys: authorization, date, host.
     """
-    ts = str(int(time.time()))
-    base_string = app_id + ts
+    # Step 1: RFC 1123 date
+    rfc1123_date = formatdate(timeval=None, localtime=False, usegmt=True)
 
-    # Step 1: MD5(appid + ts)
-    md5_hash = hashlib.md5(base_string.encode("utf-8")).hexdigest()
+    # Step 2: Build signature origin string
+    signature_origin = (
+        f"host: {IAT_HOST}\n"
+        f"date: {rfc1123_date}\n"
+        f"GET {IAT_PATH} HTTP/1.1"
+    )
 
-    # Step 2: HmacSHA1(MD5_result, apiKey) → Base64
-    hmac_sha1 = hmac.new(
-        api_key.encode("utf-8"),
-        md5_hash.encode("utf-8"),
-        hashlib.sha1,
+    # Step 3: HMAC-SHA256 with api_secret, then Base64
+    signature_sha = hmac.new(
+        api_secret.encode("utf-8"),
+        signature_origin.encode("utf-8"),
+        digestmod=hashlib.sha256,
     ).digest()
-    signa = base64.b64encode(hmac_sha1).decode("utf-8")
+    signature = base64.b64encode(signature_sha).decode("utf-8")
 
+    # Step 4: Build authorization string and Base64-encode it
+    authorization_origin = (
+        f'api_key="{api_key}", algorithm="hmac-sha256", '
+        f'headers="host date request-line", signature="{signature}"'
+    )
+    authorization = base64.b64encode(
+        authorization_origin.encode("utf-8")
+    ).decode("utf-8")
+
+    # Step 5: Return URL query parameters
     return {
-        "appid": app_id,
-        "ts": ts,
-        "signa": signa,
+        "authorization": authorization,
+        "date": rfc1123_date,
+        "host": IAT_HOST,
     }
 
 
 # ── Engine ────────────────────────────────────────────────────────────
 
 class IFlytekRTASREngine(ASREngine):
-    """Streaming ASR engine using iFlytek Real-Time Speech Recognition.
+    """Streaming ASR engine using iFlytek IAT (Voice Dictation) WebSocket API.
 
-    Connects to iFlytek's RTASR WebSocket endpoint, streams audio in
+    Connects to iFlytek's IAT WebSocket endpoint, streams audio in
     40ms int16 PCM frames, and receives recognition results asynchronously.
 
     Follows the same interface as StreamingASRProcessor so the orchestrator
@@ -91,13 +112,14 @@ class IFlytekRTASREngine(ASREngine):
         self,
         app_id: str = "",
         api_key: str = "",
-        api_secret: str = "",  # kept for backward compat, unused in new auth
+        api_secret: str = "",
         language: str = "en_us",
         ws_url: str = DEFAULT_WS_URL,
     ):
         super().__init__()
         self._app_id = app_id
         self._api_key = api_key
+        self._api_secret = api_secret
         self._language = language
         self._ws_url = ws_url
 
@@ -126,6 +148,10 @@ class IFlytekRTASREngine(ASREngine):
         # Error callback
         self._on_error: Optional[Callable[[str], None]] = None
 
+        # Accumulate intermediate words for building final text
+        self._accumulated_text: str = ""
+        self._accumulate_lock = threading.Lock()
+
     # ── Callback registration ──────────────────────────────────────
 
     def set_error_callback(self, callback: Callable[[str], None]):
@@ -139,7 +165,7 @@ class IFlytekRTASREngine(ASREngine):
         if self._running:
             return
 
-        logger.info("Starting iFlytek RTASR engine (language=%s)", self._language)
+        logger.info("Starting iFlytek IAT engine (language=%s)", self._language)
         self._running = True
         self._stop_requested = False
         self._first_frame_in_session = True
@@ -148,6 +174,8 @@ class IFlytekRTASREngine(ASREngine):
             self._results.clear()
         with self._partial_lock:
             self._partial_text = ""
+        with self._accumulate_lock:
+            self._accumulated_text = ""
         with self._audio_lock:
             self._audio_buffer.clear()
 
@@ -156,7 +184,7 @@ class IFlytekRTASREngine(ASREngine):
         self._connect_ready = start_event
 
         self._ws_thread = threading.Thread(
-            target=self._connect, args=(start_event,), daemon=True, name="iflytek-ws"
+            target=self._connect, args=(start_event,), daemon=True, name="iflytek-iat"
         )
         self._ws_thread.start()
 
@@ -166,14 +194,14 @@ class IFlytekRTASREngine(ASREngine):
         if not self._connected:
             logger.warning("WebSocket not connected after start() — audio will be buffered")
 
-        logger.info("iFlytek RTASR engine started")
+        logger.info("iFlytek IAT engine started")
 
     def stop(self):
         """Gracefully close the WebSocket connection."""
         if not self._running:
             return
 
-        logger.info("Stopping iFlytek RTASR engine...")
+        logger.info("Stopping iFlytek IAT engine...")
         self._running = False
         self._stop_requested = True
 
@@ -193,7 +221,7 @@ class IFlytekRTASREngine(ASREngine):
         if self._ws_thread and self._ws_thread.is_alive():
             self._ws_thread.join(timeout=3.0)
 
-        logger.info("iFlytek RTASR engine stopped")
+        logger.info("iFlytek IAT engine stopped")
 
     # ── Audio input (called from ASR feeder thread) ────────────────
 
@@ -253,7 +281,7 @@ class IFlytekRTASREngine(ASREngine):
     # ── WebSocket connection ───────────────────────────────────────
 
     def _connect(self, start_event: threading.Event):
-        """Establish a WebSocket connection to iFlytek RTASR.
+        """Establish a WebSocket connection to iFlytek IAT.
 
         Sets start_event when either connected or failed.
         """
@@ -261,15 +289,10 @@ class IFlytekRTASREngine(ASREngine):
 
         try:
             # Build auth URL
-            auth_params = _generate_auth_params(self._app_id, self._api_key)
-            params = {
-                **auth_params,
-                "lang": self._language,
-                # ptt=1 enables punctuation
-            }
-            ws_url = self._ws_url + "?" + urlencode(params)
+            auth_params = _generate_iat_auth(self._api_key, self._api_secret)
+            ws_url = self._ws_url + "?" + urlencode(auth_params)
 
-            logger.debug("Connecting to iFlytek WebSocket: %s?...", self._ws_url)
+            logger.debug("Connecting to iFlytek IAT WebSocket: %s?...", self._ws_url)
             self._ws = websocket.WebSocketApp(
                 ws_url,
                 on_open=self._on_open,
@@ -290,8 +313,8 @@ class IFlytekRTASREngine(ASREngine):
             start_event.set()  # Unblock the caller on failure
 
     def _on_open(self, ws):
-        """WebSocket opened — send handshake and begin streaming audio."""
-        logger.info("iFlytek WebSocket connected")
+        """WebSocket opened — ready to stream audio."""
+        logger.info("iFlytek IAT WebSocket connected")
         self._connected = True
         self._session_start = time.perf_counter()
         self._first_frame_in_session = True
@@ -303,11 +326,56 @@ class IFlytekRTASREngine(ASREngine):
         with self._reconnect_lock:
             self._reconnect_attempts = 0
 
+        # Reset accumulated text on new session
+        with self._accumulate_lock:
+            self._accumulated_text = ""
+
         # Flush any buffered audio
         self._flush_audio_buffer()
 
+    def _parse_iat_result(self, data_obj: dict) -> str:
+        """Extract the recognized text from IAT's word-level JSON.
+
+        IAT returns results as: data.result.ws[].cw[].w
+        We join words with conditional spacing for punctuation.
+        """
+        if not data_obj or not isinstance(data_obj, dict):
+            return ""
+
+        result_block = data_obj.get("result")
+        if not result_block or not isinstance(result_block, dict):
+            return ""
+
+        ws_list = result_block.get("ws", [])
+        if not ws_list:
+            return ""
+
+        words = []
+        for ws_item in ws_list:
+            cw_list = ws_item.get("cw", [])
+            for cw in cw_list:
+                w = cw.get("w", "")
+                if w:
+                    words.append(w)
+
+        if not words:
+            return ""
+
+        # Join words: add space between words except when adjacent to punctuation
+        text = ""
+        for i, w in enumerate(words):
+            if i == 0:
+                text += w
+            elif w in (",", ".", "?", "!", "，", "。", "？", "！", ":", "：", ";", "；"):
+                text += w
+            elif text and text[-1] in (",", ".", "?", "!", "，", "。", "？", "！"):
+                text += " " + w
+            else:
+                text += " " + w
+        return text
+
     def _on_message(self, ws, message: str):
-        """Parse recognition result from iFlytek."""
+        """Parse recognition result from iFlytek IAT."""
         try:
             result = json.loads(message)
         except json.JSONDecodeError:
@@ -315,51 +383,56 @@ class IFlytekRTASREngine(ASREngine):
             return
 
         code = result.get("code", -1)
+        sid = result.get("sid", "")
+
         if code != 0:
-            error_msg = result.get("desc", result.get("message", "unknown error"))
-            logger.error("iFlytek error (code=%s): %s", code, error_msg)
+            error_msg = result.get("message", result.get("desc", "unknown error"))
+            logger.error("iFlytek IAT error (code=%s, sid=%s): %s", code, sid, error_msg)
             if self._on_error:
                 self._on_error(f"iFlytek error {code}: {error_msg}")
             return
 
-        action = result.get("action", "")
-        data = result.get("data", "")
+        # Parse the data block
+        data = result.get("data")
+        if not data or not isinstance(data, dict):
+            return
 
-        if action == "started":
-            logger.info("iFlytek session started: %s", data)
+        # data.status: 0=first frame ack, 1=intermediate, 2=final
+        status = data.get("status", -1)
 
-        elif action == "result":
-            # data is the recognized text string
-            if data:
-                text = str(data).strip()
-                # Check for final vs intermediate
-                is_final = result.get("is_final", False) or result.get("type") == "final_result"
+        if status == 0:
+            # First frame acknowledged — session ready
+            logger.info("iFlytek IAT session started (sid=%s)", sid)
 
-                if is_final and text:
-                    # Create a finalized segment
-                    elapsed = time.perf_counter() - self._session_start
-                    seg = ASRSegment(
-                        text=text,
-                        start_time=max(0, elapsed - 2.0),  # rough estimate
-                        end_time=elapsed,
-                        is_final=True,
-                        confidence=float(result.get("confidence", 0.9)),
-                    )
-                    with self._results_lock:
-                        self._results.append(seg)
-                    self._emit_segment(seg)
-                    logger.debug("Final ASR: %s", text[:80])
-                elif text:
-                    # Intermediate result
-                    with self._partial_lock:
-                        self._partial_text = text
-                    self._emit_partial(text)
+        elif status == 1:
+            # Intermediate result — emit partial text
+            text = self._parse_iat_result(data)
+            if text:
+                with self._partial_lock:
+                    self._partial_text = text
+                self._emit_partial(text)
 
-        elif action == "error":
-            error_msg = str(data)
-            logger.error("iFlytek session error: %s", error_msg)
-            if self._on_error:
-                self._on_error(error_msg)
+        elif status == 2:
+            # Final result — emit segment
+            text = self._parse_iat_result(data)
+            if text:
+                elapsed = time.perf_counter() - self._session_start
+                seg = ASRSegment(
+                    text=text,
+                    start_time=max(0, elapsed - 2.0),  # rough estimate
+                    end_time=elapsed,
+                    is_final=True,
+                    confidence=0.9,
+                )
+                with self._results_lock:
+                    self._results.append(seg)
+                self._emit_segment(seg)
+                logger.debug("Final ASR: %s", text[:80])
+
+                # Also update partial to reflect final text
+                with self._partial_lock:
+                    self._partial_text = text
+            # Note: IAT sends status=2 for the end-of-session — this is normal close
 
     def _on_ws_error(self, ws, error):
         """Handle WebSocket transport errors."""
@@ -370,7 +443,7 @@ class IFlytekRTASREngine(ASREngine):
     def _on_close(self, ws, close_status_code, close_msg):
         """Handle WebSocket close — attempt reconnect if still running."""
         logger.info(
-            "iFlytek WebSocket closed (code=%s, msg=%s)",
+            "iFlytek IAT WebSocket closed (code=%s, msg=%s)",
             close_status_code, close_msg,
         )
         self._connected = False
@@ -379,7 +452,7 @@ class IFlytekRTASREngine(ASREngine):
         if self._running and not self._stop_requested:
             self._attempt_reconnect()
         elif self._stop_requested:
-            logger.info("iFlytek WebSocket closed by request — not reconnecting")
+            logger.info("iFlytek IAT WebSocket closed by request — not reconnecting")
 
     def _attempt_reconnect(self):
         """Attempt reconnection with exponential backoff."""
@@ -408,14 +481,10 @@ class IFlytekRTASREngine(ASREngine):
         from urllib.parse import urlencode
 
         try:
-            auth_params = _generate_auth_params(self._app_id, self._api_key)
-            params = {
-                **auth_params,
-                "lang": self._language,
-            }
-            ws_url = self._ws_url + "?" + urlencode(params)
+            auth_params = _generate_iat_auth(self._api_key, self._api_secret)
+            ws_url = self._ws_url + "?" + urlencode(auth_params)
 
-            logger.info("Reconnecting to iFlytek WebSocket...")
+            logger.info("Reconnecting to iFlytek IAT WebSocket...")
             self._ws = websocket.WebSocketApp(
                 ws_url,
                 on_open=self._on_open,
@@ -462,16 +531,20 @@ class IFlytekRTASREngine(ASREngine):
             b64_audio = base64.b64encode(chunk).decode("utf-8")
 
             if self._first_frame_in_session:
-                # First frame includes business params
+                # IAT first frame: includes common + business params
                 frame = json.dumps({
+                    "common": {
+                        "app_id": self._app_id,
+                    },
                     "business": {
                         "language": self._language,
                         "domain": "iat",
-                        "ptt": "1",       # enable punctuation
-                        "vad_eos": 3000,   # VAD silence timeout (ms)
+                        "accent": "mandarin",
+                        "ptt": 1,           # enable punctuation
+                        "vad_eos": 3000,     # VAD silence timeout (ms)
                     },
                     "data": {
-                        "status": 0,       # 0 = first frame
+                        "status": 0,         # 0 = first frame
                         "format": "audio/L16;rate=16000",
                         "encoding": "raw",
                         "audio": b64_audio,
@@ -479,10 +552,10 @@ class IFlytekRTASREngine(ASREngine):
                 })
                 self._first_frame_in_session = False
             else:
-                # Continuation frame
+                # Continuation frame (status 1)
                 frame = json.dumps({
                     "data": {
-                        "status": 1,       # 1 = continuing
+                        "status": 1,         # 1 = continuing
                         "format": "audio/L16;rate=16000",
                         "encoding": "raw",
                         "audio": b64_audio,
@@ -507,7 +580,7 @@ class IFlytekRTASREngine(ASREngine):
         silence = base64.b64encode(b"\x00" * FRAME_SIZE_BYTES).decode("utf-8")
         frame = json.dumps({
             "data": {
-                "status": 2,
+                "status": 2,         # 2 = end of session
                 "format": "audio/L16;rate=16000",
                 "encoding": "raw",
                 "audio": silence,

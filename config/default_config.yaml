@@ -14,7 +14,8 @@ asr:
   iflytek:
     app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
     api_key: ""                 # iFlytek API Key
-    ws_url: "wss://rtasr.xfyun.cn/v1/ws"  # WebSocket endpoint
+    api_secret: ""              # iFlytek API Secret (required for IAT HMAC-SHA256 auth)
+    ws_url: "wss://ws-api.xfyun.cn/v2/iat"  # IAT WebSocket endpoint
 
 # Translation settings
 translation:

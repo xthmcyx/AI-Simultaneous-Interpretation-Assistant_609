@@ -143,12 +143,12 @@ class Config:
 
     @property
     def iflytek_api_secret(self) -> str:
-        """Return the iFlytek API Secret (kept for backward compat, unused in new auth)."""
+        """Return the iFlytek API Secret (used for IAT HMAC-SHA256 auth)."""
         return self.get("asr.iflytek.api_secret", "")
 
     @property
     def iflytek_ws_url(self) -> str:
-        return self.get("asr.iflytek.ws_url", "wss://rtasr.xfyun.cn/v1/ws")
+        return self.get("asr.iflytek.ws_url", "wss://ws-api.xfyun.cn/v2/iat")
 
     @property
     def translation_model(self) -> str:
