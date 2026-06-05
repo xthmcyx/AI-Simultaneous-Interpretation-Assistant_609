@@ -436,9 +436,11 @@ class PipelineOrchestrator:
         """Get pipeline status for GUI display."""
         audio_level = 0
         audio_chunks = 0
+        audio_diag = ""
         if self.audio_capture:
             audio_level = self.audio_capture.current_level_percent
             audio_chunks = self.audio_capture.total_chunks
+            audio_diag = getattr(self.audio_capture, 'diagnostic', '')
 
         return {
             "state": self.state.value,
@@ -449,6 +451,7 @@ class PipelineOrchestrator:
             ),
             "audio_level": audio_level,
             "audio_chunks": audio_chunks,
+            "audio_diagnostic": audio_diag,
             "segments_processed": len(self.segment_store),
             "corrections_applied": self.correction_merger.total_corrections,
             "corrections_pending": self.correction_merger.unacknowledged_count,

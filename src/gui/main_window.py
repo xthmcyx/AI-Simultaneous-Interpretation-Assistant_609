@@ -321,17 +321,21 @@ class MainWindow(QMainWindow):
         # Update audio level meter
         level = status.get("audio_level", 0)
         chunks = status.get("audio_chunks", 0)
+        diag = status.get("audio_diagnostic", "")
         self.control_panel.audio_level_bar.setValue(level)
         self.control_panel.audio_level_label.setText(f"{level}%")
+
         if chunks > 0:
             self.control_panel.audio_status_label.setText(
-                f"Active — {chunks} chunks | buffer {status.get('buffer_duration', 0):.1f}s"
+                f"{diag} | {chunks} chunks | buf {status.get('buffer_duration', 0):.1f}s"
             )
+        elif diag:
+            self.control_panel.audio_status_label.setText(diag)
         else:
             if status.get("state") == "running":
                 self.control_panel.audio_status_label.setText("Waiting for audio...")
             else:
-                self.control_panel.audio_status_label.setText("Waiting...")
+                self.control_panel.audio_status_label.setText("Stopped")
 
         # Update status indicator
         indicators = {
