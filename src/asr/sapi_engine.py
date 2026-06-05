@@ -43,9 +43,8 @@ class WindowsSAPIEngine(ASREngine):
 
         # COM objects (initialized in start())
         self._recognizer = None
-        self._reco_context = None
+        self._events_proxy = None  # DispatchWithEvents wrapper
         self._grammar = None
-        self._sink = None
 
         # Threading
         self._com_thread: Optional[threading.Thread] = None
@@ -67,7 +66,9 @@ class WindowsSAPIEngine(ASREngine):
 
         self._check_platform()
 
-        logger.info("Starting Windows SAPI dictation engine (language=%s)", self._language)
+        logger.info(
+            "Starting Windows SAPI dictation engine (language=%s)", self._language
+        )
         self._running = True
         self._stop_event = threading.Event()
 
@@ -102,11 +103,12 @@ class WindowsSAPIEngine(ASREngine):
 
         # Signal the COM pump to exit by posting a quit message
         try:
-            import pythoncom
+            import win32gui
+            import win32con
 
             if self._com_thread_id:
-                pythoncom.PostThreadMessage(
-                    self._com_thread_id, pythoncom.WM_QUIT, 0, 0
+                win32gui.PostThreadMessage(
+                    self._com_thread_id, win32con.WM_QUIT, 0, 0
                 )
         except Exception:
             pass
@@ -116,9 +118,8 @@ class WindowsSAPIEngine(ASREngine):
 
         # COM cleanup
         self._grammar = None
-        self._reco_context = None
+        self._events_proxy = None
         self._recognizer = None
-        self._sink = None
 
         logger.info("Windows SAPI engine stopped")
 
@@ -176,36 +177,74 @@ class WindowsSAPIEngine(ASREngine):
         """COM message pump running on a dedicated thread."""
         import pythoncom
         import win32com.client
+        import win32com.client.dynamic
+        import win32api
 
         pythoncom.CoInitialize()
         try:
             # Record the COM thread ID so we can post quit messages
-            self._com_thread_id = pythoncom.GetCurrentThreadId()
+            self._com_thread_id = win32api.GetCurrentThreadId()
 
-            # Create in-process recognizer
-            self._recognizer = win32com.client.Dispatch("SAPI.SpInprocRecognizer")
+            # Create in-process recognizer (dynamic dispatch avoids
+            # MakePy metaclass conflict on Python 3.13+)
+            self._recognizer = win32com.client.dynamic.Dispatch(
+                "SAPI.SpInprocRecognizer"
+            )
 
             # Set default audio input
             audio_inputs = self._recognizer.GetAudioInputs()
             if audio_inputs.Count > 0:
                 self._recognizer.AudioInput = audio_inputs.Item(0)
                 logger.debug(
-                    "SAPI audio input: %s", audio_inputs.Item(0).GetDescription()
+                    "SAPI audio input: %s",
+                    audio_inputs.Item(0).GetDescription(),
                 )
 
-            # Create recognition context
-            self._reco_context = self._recognizer.CreateRecoContext()
+            # Create recognition context (raw, no events yet)
+            raw_reco_ctx = self._recognizer.CreateRecoContext()
 
-            # Wire event sink for recognition results
-            self._sink = _RecognitionSink(self)
-            self._sink.advise(self._reco_context)
+            # ── Patch win32com.WithEvents for Python 3.13+ ──────
+            # On Python 3.13, creating a class with duplicate bases
+            # raises TypeError. DispatchWithEvents uses
+            #   type('C', (disp_cls, sink_cls, sink_cls), ...)
+            # which triggers this. Work: use WithEvents (only 2 bases).
+            _original_with_events = win32com.client.WithEvents
 
-            # Load dictation grammar
-            self._grammar = self._reco_context.CreateGrammar()
+            def _patched_with_events(disp, user_event):
+                disp_class = disp.__class__
+                events_class = user_event.__class__
+                # Avoid duplicate base: (disp_class, events_class)
+                result_class = type(
+                    "COMEventClass",
+                    (disp_class, events_class),
+                    {"__setattr__": win32com.client.EventsProxy.__setattr__},
+                )
+                result_class.__init__ = win32com.client.EventsProxy.__init__
+                result_class.__del__ = win32com.client.EventsProxy.__del__
+                result_class.__getattr__ = win32com.client.EventsProxy.__getattr__
+                result_class.__setattr__ = win32com.client.EventsProxy.__setattr__
+                return result_class(disp)
+
+            win32com.client.WithEvents = _patched_with_events
+
+            try:
+                # Wire COM events via patched WithEvents
+                sink = _SapiEventSink(self)
+                self._events_proxy = win32com.client.WithEvents(
+                    raw_reco_ctx, sink
+                )
+                # Give the EventsProxy a harmless close() so __del__ doesn't blow up
+                self._events_proxy.close = lambda: None
+            finally:
+                # Restore original
+                win32com.client.WithEvents = _original_with_events
+
+            # Load dictation grammar via the wrapped proxy
+            self._grammar = self._events_proxy.CreateGrammar()
             self._grammar.DictationLoad()
             self._grammar.DictationSetState(1)  # 1 = enabled
 
-            # Start message pump (blocks until WM_QUIT)
+            # Start message pump (blocks until WM_QUIT or stop_event)
             logger.debug("SAPI COM message pump starting...")
             self._segment_start = time.perf_counter()
 
@@ -224,14 +263,12 @@ class WindowsSAPIEngine(ASREngine):
         finally:
             # Clean up COM
             try:
-                if self._sink:
-                    self._sink.unadvise()
-                    self._sink = None
+                if self._events_proxy:
+                    self._events_proxy = None
             except Exception:
                 pass
-            self._reco_context = None
-            self._recognizer = None
             self._grammar = None
+            self._recognizer = None
             pythoncom.CoUninitialize()
             logger.debug("SAPI COM loop exited")
 
@@ -265,62 +302,23 @@ class WindowsSAPIEngine(ASREngine):
 
 # ── COM Event Sink ───────────────────────────────────────────────
 
-class _RecognitionSink:
-    """COM event sink that receives recognition results from SAPI.
+class _SapiEventSink:
+    """COM event sink for ISpeechRecoContext events.
 
-    Listens for the OnRecognition event on ISpRecoContext and forwards
-    recognized phrases to the engine.
-    """
-
-    def __init__(self, engine: WindowsSAPIEngine):
-        self._engine = engine
-        self._connection_point = None
-
-    @property
-    def engine(self):
-        """Expose engine for win32com.WithEvents to find callbacks."""
-        return self._engine
-
-    def advise(self, reco_context):
-        """Connect the event sink to the recognition context."""
-        import win32com.client
-
-        self._connection_point = win32com.client.WithEvents(
-            reco_context, _RecoEventHandlers
-        )
-
-    def unadvise(self):
-        """Disconnect from COM events."""
-        if self._connection_point:
-            try:
-                self._connection_point.close()
-            except Exception:
-                pass
-            self._connection_point = None
-
-
-class _RecoEventHandlers:
-    """Event handler class for ISpRecoContext events.
-
-    SAPI fires OnRecognition when a phrase is recognized.
+    win32com.client.DispatchWithEvents dispatches COM events to methods
+    on this instance by name (e.g., ISpeechRecoContext::OnRecognition
+    maps to self.OnRecognition).
     """
 
     def __init__(self, engine: WindowsSAPIEngine):
         self._engine = engine
 
     def OnRecognition(
-        self, stream_number, stream_position, recognition_type, result
+        self, StreamNumber, StreamPosition, RecognitionType, Result
     ):
-        """Called by SAPI when speech is recognized.
-
-        Args:
-            stream_number: SAPI stream number
-            stream_position: Position in the stream
-            recognition_type: Type of recognition result
-            result: ISpRecoResult COM object with phrase data
-        """
+        """Called by SAPI when a phrase is recognized."""
         try:
-            phrase = result.GetPhrase()
+            phrase = Result.GetPhrase()
             text = phrase.GetText()
             if text:
                 self._engine._handle_recognition(text)
