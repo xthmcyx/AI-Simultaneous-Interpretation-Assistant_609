@@ -58,6 +58,7 @@ class VoiceTypingEngine(ASREngine):
         self._last_text: str = ""
         self._pending_text: str = ""
         self._last_append_time: float = 0.0
+        self._last_activity: float = 0.0
         self._text_lock = threading.Lock()
 
         # Segment queue — filled by _poll_text (Qt main thread), drained by collect_results (any thread)
@@ -179,6 +180,7 @@ class VoiceTypingEngine(ASREngine):
             self._last_text = ""
             self._pending_text = ""
             self._last_append_time = 0.0
+            self._last_activity = time.monotonic()
 
     def _extract_new_segments(self, full_text: str) -> list[ASRSegment]:
         """Extract new sentences from the full dialog text.
@@ -308,10 +310,11 @@ class VoiceTypingEngine(ASREngine):
     # ── Polling ───────────────────────────────────────────────────
 
     def _poll_text(self):
-        """Called by QTimer — poll dialog text and enqueue new segments.
+        """Called by QTimer — poll dialog text and emit any new segments.
 
-        This runs on the Qt main thread (timer is created in start()),
-        so it is safe to access dialog widgets here.
+        This runs on the Qt main thread (timer is created in start()).
+        Tracks idle state: updates dialog badge to '等待语音输入...'
+        after 30 seconds of inactivity.
         """
         if not self._running or not self._dialog:
             return
@@ -319,10 +322,19 @@ class VoiceTypingEngine(ASREngine):
         try:
             full_text = self._dialog.get_full_text()
             segments = self._extract_new_segments(full_text)
+
             if segments:
-                with self._queue_lock:
-                    self._segment_queue.extend(segments)
+                if self._segment_queue is not None:
+                    with self._queue_lock:
+                        self._segment_queue.extend(segments)
                 self._dialog.mark_committed(full_text)
+                self._dialog.set_idle(False)
+                self._last_activity = time.monotonic()
+            elif not full_text.strip():
+                # Check for extended silence
+                idle_secs = time.monotonic() - self._last_activity
+                if idle_secs > 30:
+                    self._dialog.set_idle(True)
         except Exception as e:
             logger.error("Poll error: %s", e, exc_info=True)
 

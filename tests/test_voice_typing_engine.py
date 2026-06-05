@@ -1,6 +1,7 @@
 """Tests for VoiceTypingEngine (Win+H ASR engine)."""
 
 import time
+from collections import deque
 import pytest
 from src.asr.voice_typing_engine import VoiceTypingEngine
 from src.asr.engine import ASRSegment
@@ -552,3 +553,70 @@ class TestAcceptDialogCloseBehavior:
         dialog.set_stop_callback(lambda: stopped.append(True))
         dialog.close()  # closeEvent triggers _emit_stop
         assert len(stopped) == 1
+
+
+class TestIdleDetection:
+    """Test idle/activity state tracking."""
+
+    @pytest.fixture
+    def qapp(self):
+        """Ensure a QApplication exists for dialog tests."""
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        yield app
+
+    def test_new_segments_reset_idle_state(self, qapp):
+        """After extracting segments, dialog should show not idle."""
+        from src.asr.voice_typing_engine import AcceptDialog
+        engine = VoiceTypingEngine()
+        dialog = AcceptDialog(engine=engine)
+        engine._dialog = dialog
+        engine._running = True
+        engine._reset_text_state()
+        engine._last_activity = time.monotonic()
+        engine._segment_queue = deque()
+
+        dialog.set_full_text("Hello world.")
+        engine._poll_text()
+
+        # After activity, dialog should NOT be in idle state
+        assert dialog._status_badge_text == "监听中"
+        dialog.close()
+
+    def test_extended_silence_sets_idle(self, qapp):
+        """After 30+ seconds of no text, dialog shows idle."""
+        from src.asr.voice_typing_engine import AcceptDialog
+        engine = VoiceTypingEngine()
+        dialog = AcceptDialog(engine=engine)
+        engine._dialog = dialog
+        engine._running = True
+        engine._reset_text_state()
+        engine._segment_queue = deque()
+
+        # Simulate 31 seconds of silence
+        engine._last_activity = time.monotonic() - 31
+        dialog.set_full_text("")
+        engine._poll_text()
+
+        assert dialog._status_badge_text == "等待语音输入..."
+        dialog.close()
+
+    def test_text_present_does_not_set_idle(self, qapp):
+        """If dialog has text, don't set idle even after timeout."""
+        from src.asr.voice_typing_engine import AcceptDialog
+        engine = VoiceTypingEngine()
+        dialog = AcceptDialog(engine=engine)
+        engine._dialog = dialog
+        engine._running = True
+        engine._reset_text_state()
+        engine._segment_queue = deque()
+
+        engine._last_activity = time.monotonic() - 31
+        dialog.set_full_text("Some existing text")
+        engine._poll_text()
+
+        # Should not be idle — text is present
+        assert dialog._status_badge_text == "监听中"
+        dialog.close()
