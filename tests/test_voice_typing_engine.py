@@ -407,3 +407,148 @@ class TestEditSafeTextDiff:
         # The previously pending "Ongoing pend" should have been flushed
         # and the new text should be processed
         assert engine._last_text == "Replaced text."
+
+
+# ── AcceptDialog tests ───────────────────────────────────────────
+import time
+from PyQt6.QtCore import Qt
+
+
+class TestAcceptDialog:
+    """Test the AcceptDialog widget."""
+
+    @pytest.fixture
+    def qapp(self):
+        """Ensure a QApplication exists for dialog tests."""
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        yield app
+
+    def test_dialog_creation(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        assert dialog is not None
+        assert dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+        dialog.close()
+
+    def test_dialog_initial_text_empty(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        assert dialog.get_full_text() == ""
+        assert dialog.get_pending_text() == ""
+        dialog.close()
+
+    def test_dialog_set_and_get_text(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.set_full_text("Hello world.")
+        assert dialog.get_full_text() == "Hello world."
+        dialog.close()
+
+    def test_dialog_get_pending_returns_uncommitted(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.set_full_text("Hello world. How are you?")
+        dialog.mark_committed("Hello world. ")
+        pending = dialog.get_pending_text()
+        # Pending should return uncommitted text after committed position
+        assert isinstance(pending, str)
+        assert len(pending) > 0
+        dialog.close()
+
+    def test_dialog_stop_callback(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        stopped = []
+
+        def on_stop():
+            stopped.append(True)
+
+        dialog.set_stop_callback(on_stop)
+        dialog._emit_stop()
+        assert len(stopped) == 1
+        dialog.close()
+
+    def test_dialog_force_submit_callback(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        submitted = []
+
+        def on_submit(text):
+            submitted.append(text)
+
+        dialog.set_force_submit_callback(on_submit)
+        dialog.set_full_text("Test text.")
+        dialog._emit_force_submit()
+        assert len(submitted) == 1
+        assert submitted[0] == "Test text."
+        dialog.close()
+
+    def test_dialog_mark_committed_updates_position(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.set_full_text("Hello world. Goodbye.")
+        dialog.mark_committed("Hello world. ")
+        pending = dialog.get_pending_text()
+        # The committed portion should not be in pending
+        assert "Hello world." not in pending or "Hello world" not in pending.split(".")[0]
+        dialog.close()
+
+    def test_dialog_clear_text(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.set_full_text("Some text.")
+        dialog._clear_text()
+        assert dialog.get_full_text() == ""
+        assert dialog.get_pending_text() == ""
+        dialog.close()
+
+    def test_dialog_set_idle(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.set_idle(True)
+        assert dialog._status_badge_text == "等待语音输入..."
+        dialog.set_idle(False)
+        assert dialog._status_badge_text == "监听中"
+        dialog.close()
+
+    def test_dialog_status_update(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        dialog.update_status(10, 3)
+        assert "10" in dialog._info_label_text
+        assert "3" in dialog._info_label_text
+        dialog.close()
+
+    def test_dialog_has_title_bar(self, qapp):
+        """Dialog should have a title bar for dragging."""
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        # The title bar widget should exist
+        from PyQt6.QtWidgets import QWidget
+        title_bar = dialog.findChild(QWidget, "titleBar")
+        assert title_bar is not None
+        dialog.close()
+
+
+class TestAcceptDialogCloseBehavior:
+    """Test dialog close triggers stop callback."""
+
+    @pytest.fixture
+    def qapp(self):
+        """Ensure a QApplication exists for dialog tests."""
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        yield app
+
+    def test_closeEvent_calls_stop_callback(self, qapp):
+        from src.asr.voice_typing_engine import AcceptDialog
+        dialog = AcceptDialog()
+        stopped = []
+        dialog.set_stop_callback(lambda: stopped.append(True))
+        dialog.close()  # closeEvent triggers _emit_stop
+        assert len(stopped) == 1

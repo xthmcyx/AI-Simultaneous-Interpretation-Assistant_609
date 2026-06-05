@@ -21,6 +21,13 @@ import numpy as np
 
 from .engine import ASREngine, ASRSegment
 
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout,
+    QPlainTextEdit, QPushButton, QLabel,
+)
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QShortcut, QKeySequence
+
 logger = logging.getLogger(__name__)
 
 
@@ -404,52 +411,256 @@ class VoiceTypingEngine(ASREngine):
             )
 
 
-# ── AcceptDialog (stub) ───────────────────────────────────────────
-# Placeholder so the engine code can reference AcceptDialog.
-# The real implementation will replace this in Task 3.
-
-
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout,
-    QPlainTextEdit, QPushButton, QLabel,
-)
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QShortcut, QKeySequence
-
+# ── AcceptDialog ──────────────────────────────────────────────────
 
 class AcceptDialog(QWidget):
-    """Stub AcceptDialog — full implementation in Task 3.
+    """Frameless always-on-top dialog that receives Windows voice typing.
 
-    Provides enough API surface for the engine tests to pass.
+    Contains a QPlainTextEdit that gets focus. When the user presses
+    Win+H, Windows voice typing types into this text box. The engine
+    polls the text content periodically.
+
+    Features:
+      - Frameless, always-on-top, tool window
+      - Status badge ("监听中" / "等待语音输入...")
+      - Clear, Stop, and Force Submit buttons
+      - Ctrl+Enter to force-submit all text for re-translation
+      - Esc to close
+      - Draggable by title bar
     """
 
-    def __init__(self, engine: Optional[VoiceTypingEngine] = None, parent=None):
+    def __init__(self, engine=None, parent=None):
         super().__init__(parent)
         self._engine = engine
-        self._stop_cb: Optional[Callable[[], None]] = None
-        self._force_submit_cb: Optional[Callable[[str], None]] = None
-        self._committed_position: int = 0
-        self._full_text: str = ""
-
+        self._stop_cb = None
+        self._force_submit_cb = None
+        self._committed_position = 0
+        self._idle_since = time.monotonic()
+        self._word_count = 0
+        self._translated_count = 0
         self._status_badge_text = "监听中"
         self._info_label_text = "已识别: 0 词 | 已翻译: 0 句"
 
+        self._setup_ui()
+        self._apply_styles()
+
+    def _setup_ui(self):
+        """Build the dialog layout."""
+        self.setWindowTitle("语音输入 — Voice Input")
+        self.setMinimumSize(500, 200)
+        self.resize(600, 280)
+
+        # Window flags: frameless, always on top, tool (no taskbar entry)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+
+        # Main layout
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # ── Title bar ──
+        title_bar = QWidget()
+        title_bar.setObjectName("titleBar")
+        title_bar.setFixedHeight(40)
+        title_layout = QHBoxLayout(title_bar)
+        title_layout.setContentsMargins(12, 0, 8, 0)
+
+        # Icon + title
+        title_label = QLabel("\U0001F399️ 语音输入 — 请说话")
+        title_label.setObjectName("titleLabel")
+
+        # Status badge
+        self._status_badge = QLabel("监听中")
+        self._status_badge.setObjectName("statusBadge")
+
+        title_layout.addWidget(title_label)
+        title_layout.addWidget(self._status_badge)
+        title_layout.addStretch()
+
+        # Clear button
+        clear_btn = QPushButton("清除")
+        clear_btn.setObjectName("titleBtn")
+        clear_btn.setFixedSize(50, 28)
+        clear_btn.clicked.connect(self._clear_text)
+        title_layout.addWidget(clear_btn)
+
+        # Close button
+        close_btn = QPushButton("✕")
+        close_btn.setObjectName("titleBtn")
+        close_btn.setFixedSize(28, 28)
+        close_btn.clicked.connect(self._on_close)
+        title_layout.addWidget(close_btn)
+
+        main_layout.addWidget(title_bar)
+
+        # ── Text area ──
+        self._text_edit = QPlainTextEdit()
+        self._text_edit.setObjectName("voiceTextEdit")
+        self._text_edit.setPlaceholderText(
+            "语音输入将在此显示...\n"
+            "Voice typing will appear here..."
+        )
+        self._text_edit.setReadOnly(False)  # User can edit
+        self._text_edit.textChanged.connect(self._on_text_changed)
+        main_layout.addWidget(self._text_edit, stretch=1)
+
+        # ── Status bar ──
+        status_bar = QWidget()
+        status_bar.setObjectName("statusBar")
+        status_bar.setFixedHeight(32)
+        status_layout = QHBoxLayout(status_bar)
+        status_layout.setContentsMargins(12, 0, 12, 0)
+
+        self._info_label = QLabel("已识别: 0 词 | 已翻译: 0 句")
+        self._info_label.setObjectName("infoLabel")
+        status_layout.addWidget(self._info_label)
+        status_layout.addStretch()
+
+        hint_label = QLabel("Ctrl+Enter: 提交重译 | Esc: 停止")
+        hint_label.setObjectName("infoLabel")
+        status_layout.addWidget(hint_label)
+
+        main_layout.addWidget(status_bar)
+
+        # ── Bottom buttons ──
+        btn_bar = QWidget()
+        btn_bar.setObjectName("btnBar")
+        btn_layout = QHBoxLayout(btn_bar)
+        btn_layout.setContentsMargins(8, 6, 8, 6)
+
+        btn_layout.addStretch()
+
+        submit_btn = QPushButton("提交并重新翻译 (Ctrl+Enter)")
+        submit_btn.setObjectName("submitBtn")
+        submit_btn.clicked.connect(self._emit_force_submit)
+        btn_layout.addWidget(submit_btn)
+
+        stop_btn = QPushButton("停止 (Esc)")
+        stop_btn.setObjectName("stopBtn")
+        stop_btn.clicked.connect(self._on_close)
+        btn_layout.addWidget(stop_btn)
+
+        main_layout.addWidget(btn_bar)
+
+        # ── Keyboard shortcuts ──
+        self._setup_shortcuts()
+
+        # Focus the text edit so voice typing types into it
+        self._text_edit.setFocus()
+
+    def _setup_shortcuts(self):
+        """Set up keyboard shortcuts for the dialog."""
+        # Ctrl+Enter → force submit
+        submit_shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
+        submit_shortcut.activated.connect(self._emit_force_submit)
+
+        # Esc → close
+        esc_shortcut = QShortcut(QKeySequence("Escape"), self)
+        esc_shortcut.activated.connect(self._on_close)
+
+    def _apply_styles(self):
+        """Apply dark theme stylesheet."""
+        self.setStyleSheet("""
+            QWidget {
+                background-color: #1a1a2e;
+            }
+            #titleBar {
+                background-color: #16213e;
+                border-bottom: 1px solid #2a2a4a;
+            }
+            #titleLabel {
+                color: #e0e0e0;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            #statusBadge {
+                background-color: #6f42c1;
+                color: white;
+                padding: 2px 10px;
+                border-radius: 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            #titleBtn {
+                background: none;
+                border: 1px solid #4a4a6a;
+                color: #c0c0c0;
+                border-radius: 4px;
+                font-size: 12px;
+            }
+            #titleBtn:hover {
+                background-color: #3a3a5a;
+                color: white;
+            }
+            #voiceTextEdit {
+                background-color: #0d0d1a;
+                color: #e0e0e0;
+                border: none;
+                font-size: 16px;
+                font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+                padding: 12px;
+                selection-background-color: #6f42c1;
+            }
+            #statusBar {
+                background-color: #16213e;
+                border-top: 1px solid #2a2a4a;
+            }
+            #infoLabel {
+                color: #8888aa;
+                font-size: 12px;
+            }
+            #btnBar {
+                background-color: #16213e;
+                border-top: 1px solid #2a2a4a;
+            }
+            #submitBtn {
+                background-color: #6f42c1;
+                color: white;
+                border: none;
+                padding: 6px 16px;
+                border-radius: 4px;
+                font-size: 13px;
+            }
+            #submitBtn:hover {
+                background-color: #8055d6;
+            }
+            #stopBtn {
+                background-color: #dc3545;
+                color: white;
+                border: none;
+                padding: 6px 16px;
+                border-radius: 4px;
+                font-size: 13px;
+            }
+            #stopBtn:hover {
+                background-color: #e04855;
+            }
+        """)
+
+    # ── Public API ────────────────────────────────────────────────
+
     def get_full_text(self) -> str:
-        """Return the full text content."""
-        return self._full_text
+        """Return the full text content of the dialog."""
+        return self._text_edit.toPlainText()
 
     def get_pending_text(self) -> str:
         """Return text after the last committed position."""
-        if self._committed_position < len(self._full_text):
-            return self._full_text[self._committed_position:]
+        full = self.get_full_text()
+        if self._committed_position < len(full):
+            return full[self._committed_position:]
         return ""
 
     def set_full_text(self, text: str):
         """Replace the entire text content."""
-        self._full_text = text
+        self._text_edit.setPlainText(text)
 
     def mark_committed(self, text: str):
-        """Mark up to the given text as committed."""
+        """Mark up to the given text as committed (already translated)."""
         full = self.get_full_text()
         if text and full.startswith(text):
             self._committed_position = max(
@@ -458,26 +669,52 @@ class AcceptDialog(QWidget):
 
     def update_status(self, word_count: int, translated_count: int):
         """Update the status bar counters."""
+        self._word_count = word_count
+        self._translated_count = translated_count
         self._info_label_text = (
             f"已识别: {word_count} 词 | 已翻译: {translated_count} 句"
         )
+        self._info_label.setText(self._info_label_text)
 
     def set_idle(self, idle: bool):
         """Update the status badge for idle/active state."""
-        self._status_badge_text = (
-            "等待语音输入..." if idle else "监听中"
-        )
+        if idle:
+            self._status_badge_text = "等待语音输入..."
+            self._status_badge.setText("等待语音输入...")
+            self._status_badge.setStyleSheet(
+                "background-color: #6c757d; color: white; padding: 2px 10px; "
+                "border-radius: 10px; font-size: 11px; font-weight: 600;"
+            )
+        else:
+            self._status_badge_text = "监听中"
+            self._status_badge.setText("监听中")
+            self._status_badge.setStyleSheet(
+                "background-color: #6f42c1; color: white; padding: 2px 10px; "
+                "border-radius: 10px; font-size: 11px; font-weight: 600;"
+            )
 
-    def set_stop_callback(self, cb: Callable[[], None]):
+    # ── Callback setters ──────────────────────────────────────────
+
+    def set_stop_callback(self, cb):
+        """Called when dialog is closed by user."""
         self._stop_cb = cb
 
-    def set_force_submit_callback(self, cb: Callable[[str], None]):
+    def set_force_submit_callback(self, cb):
+        """Called when user force-submits text (Ctrl+Enter)."""
         self._force_submit_cb = cb
+
+    # ── Internal slots ────────────────────────────────────────────
+
+    def _on_text_changed(self):
+        """Track text changes for idle detection."""
+        self._idle_since = time.monotonic()
+        self.set_idle(False)
 
     def _emit_force_submit(self):
         """Emit the force-submit signal with current full text."""
         if self._force_submit_cb:
-            self._force_submit_cb(self.get_full_text())
+            text = self.get_full_text()
+            self._force_submit_cb(text)
 
     def _emit_stop(self):
         """Emit the stop signal."""
@@ -485,6 +722,40 @@ class AcceptDialog(QWidget):
             self._stop_cb()
 
     def _clear_text(self):
-        """Clear the text."""
-        self._full_text = ""
+        """Clear the text edit."""
+        self._text_edit.clear()
         self._committed_position = 0
+        self._idle_since = time.monotonic()
+
+    def _on_close(self):
+        """Handle dialog close."""
+        self._emit_stop()
+        self.close()
+
+    def closeEvent(self, event):
+        """Handle window close event."""
+        self._emit_stop()
+        super().closeEvent(event)
+
+    # ── Mouse dragging for frameless window ──────────────────────
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Only drag from title bar area (top 40px)
+            if event.position().y() < 40:
+                self._drag_start_pos = event.globalPosition().toPoint()
+                self._drag_window_pos = self.pos()
+                self._dragging = True
+            else:
+                self._dragging = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if getattr(self, '_dragging', False):
+            delta = event.globalPosition().toPoint() - self._drag_start_pos
+            self.move(self._drag_window_pos + delta)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._dragging = False
+        super().mouseReleaseEvent(event)
