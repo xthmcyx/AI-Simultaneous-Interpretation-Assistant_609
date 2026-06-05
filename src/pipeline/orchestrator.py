@@ -13,6 +13,7 @@ from enum import Enum
 
 from ..audio.capture import AudioCapture, AudioSource
 from ..asr.iflytek_engine import IFlytekRTASREngine
+from ..asr.sapi_engine import WindowsSAPIEngine
 from ..asr.engine import ASRSegment
 from ..translation.llm_engine import LLMTranslationEngine
 from ..translation.engine import TranslationResult
@@ -90,6 +91,33 @@ class PipelineOrchestrator:
 
     # ── Public API ──────────────────────────────────────────────
 
+    def _create_asr_engine(self):
+        """Create an ASR engine based on config.asr_engine."""
+        engine_type = config.asr_engine
+
+        if engine_type == "iflytek":
+            if not config.iflytek_app_id or not config.iflytek_api_key or not config.iflytek_api_secret:
+                raise RuntimeError(
+                    "iFlytek credentials not configured.\n"
+                    "Please set App ID, API Key, and API Secret in Settings → 讯飞 iFlytek ASR."
+                )
+            return IFlytekRTASREngine(
+                app_id=config.iflytek_app_id,
+                api_key=config.iflytek_api_key,
+                api_secret=config.iflytek_api_secret,
+                language=config.asr_language,
+                ws_url=config.iflytek_ws_url,
+            )
+
+        elif engine_type == "sapi":
+            return WindowsSAPIEngine(language=config.asr_language)
+
+        else:
+            raise ValueError(
+                f"Unknown ASR engine: '{engine_type}'. "
+                f"Supported engines: iflytek, sapi"
+            )
+
     def set_callbacks(
         self,
         on_state_change: Callable = None,
@@ -117,30 +145,22 @@ class PipelineOrchestrator:
         self._set_state(PipelineState.STARTING)
 
         try:
-            # 1. Initialize audio capture
-            self.audio_capture = AudioCapture(
-                source=source,
-                sample_rate=16000,
-                buffer_capacity_seconds=15.0,
-            )
-            self.audio_capture.set_error_callback(self._handle_error)
-
-            # 2. Initialize streaming ASR (iFlytek IAT)
-            if not config.iflytek_app_id or not config.iflytek_api_key or not config.iflytek_api_secret:
-                raise RuntimeError(
-                    "iFlytek credentials not configured.\n"
-                    "Please set App ID, API Key, and API Secret in Settings → 讯飞 iFlytek ASR."
+            # 1. Initialize audio capture (skip for SAPI — manages own mic)
+            self.audio_capture = None
+            if config.asr_engine != "sapi":
+                self.audio_capture = AudioCapture(
+                    source=source,
+                    sample_rate=16000,
+                    buffer_capacity_seconds=15.0,
                 )
-            self.streaming_asr = IFlytekRTASREngine(
-                app_id=config.iflytek_app_id,
-                api_key=config.iflytek_api_key,
-                api_secret=config.iflytek_api_secret,
-                language=config.asr_language,
-                ws_url=config.iflytek_ws_url,
-            )
+                self.audio_capture.set_error_callback(self._handle_error)
+
+            # 2. Initialize streaming ASR (engine selected by config)
+            self.streaming_asr = self._create_asr_engine()
             self.streaming_asr.set_segment_callback(self._on_asr_segment)
             self.streaming_asr.set_partial_callback(self._on_asr_partial)
-            self.streaming_asr.set_error_callback(self._handle_error)
+            if hasattr(self.streaming_asr, 'set_error_callback'):
+                self.streaming_asr.set_error_callback(self._handle_error)
 
             # 3. Initialize translation engine
             self.translation_engine = LLMTranslationEngine(
@@ -224,7 +244,7 @@ class PipelineOrchestrator:
 
         self._set_state(PipelineState.STOPPING)
 
-        # Stop audio first
+        # Stop audio first (guard — SAPI has no AudioCapture)
         if self.audio_capture:
             self.audio_capture.stop()
 
@@ -372,10 +392,8 @@ class PipelineOrchestrator:
     def _start_asr_thread(self):
         """Start the ASR audio-feeder thread.
 
-        Transcription now happens on its own dedicated thread inside
-        StreamingASRProcessor. This thread only feeds audio from the
-        capture buffer to the ASR processor — it never blocks on
-        Whisper inference.
+        For iflytek: feeds audio from capture buffer to ASR in 0.5s chunks.
+        For SAPI: periodically collects results (SAPI manages its own mic).
         """
         def asr_loop():
             logger.info("ASR audio-feeder thread started")
@@ -390,9 +408,14 @@ class PipelineOrchestrator:
                             latency_tracker.start("asr")
                             self.streaming_asr.feed_audio(audio)
                             # Collect any completed segments (non-blocking)
-                            segments = self.streaming_asr.collect_results()
+                            self.streaming_asr.collect_results()
                         else:
                             time.sleep(0.05)
+                    else:
+                        # SAPI engine — no audio feeding needed, collect periodically
+                        if self.streaming_asr:
+                            self.streaming_asr.collect_results()
+                        time.sleep(0.5)
                 except Exception as e:
                     logger.error("ASR feeder thread error: %s", e)
                     time.sleep(0.5)
