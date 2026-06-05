@@ -53,6 +53,7 @@ class WindowsSAPIEngine(ASREngine):
 
         # Segment timestamp tracking
         self._segment_start: float = 0.0
+        self._last_text: str = ""      # cache for current_partial property
 
         # Error propagation
         self._on_error = None
@@ -126,6 +127,31 @@ class WindowsSAPIEngine(ASREngine):
     def set_error_callback(self, callback):
         """Set a callback for non-fatal errors."""
         self._on_error = callback
+
+    # ── ASREngine common properties ───────────────────────────────
+
+    @property
+    def current_partial(self) -> str:
+        """Current intermediate recognition text (SAPI only has finals).
+
+        SAPI emits finalized dictation results — there are no partials.
+        Returns the last-recognized text, or empty string if none yet.
+        """
+        return self._last_text
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether the SAPI COM recognizer is active.
+
+        SAPI is a local COM object with no network connection, so
+        ``_running`` is the correct proxy.
+        """
+        return self._running
+
+    @property
+    def buffer_duration(self) -> float:
+        """SAPI manages its own microphone — no buffered audio."""
+        return 0.0
 
     # ── Audio input (no-ops — SAPI manages its own mic) ────────────
 
@@ -291,6 +317,7 @@ class WindowsSAPIEngine(ASREngine):
             return
 
         text = phrase_text.strip()
+        self._last_text = text
         elapsed = time.perf_counter() - self._segment_start
 
         # Emit as partial first, then as finalized segment
