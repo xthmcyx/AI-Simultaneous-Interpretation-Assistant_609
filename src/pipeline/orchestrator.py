@@ -214,9 +214,11 @@ class PipelineOrchestrator:
             # 6. Start subsystems in CORRECT order:
             #    a) ASR model first (heavy, blocking)
             #    b) Audio capture BEFORE ASR processing thread
+            #       (skip audio capture for SAPI — manages own mic)
             #    c) ASR processing thread LAST (reads from audio buffer)
             self.streaming_asr.start()
-            self.audio_capture.start()
+            if self.audio_capture:
+                self.audio_capture.start()
             self._start_asr_thread()
 
             # 7. Start async event loop (ALWAYS needed for translation + correction)
