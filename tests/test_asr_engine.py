@@ -1,6 +1,7 @@
 """Tests for ASR engine components."""
 
 import json
+import time
 import pytest
 import numpy as np
 from unittest.mock import patch, MagicMock
@@ -181,7 +182,7 @@ class TestIFlytekRTASREngine:
             api_secret="test_secret",
         )
         engine._first_frame_in_session = True
-        engine._connected = True
+        engine._set_connected(True)
 
         # Create a mock WebSocket to capture the sent frame
         sent_frames = []
@@ -214,7 +215,7 @@ class TestIFlytekRTASREngine:
             api_secret="test_secret",
         )
         engine._first_frame_in_session = False  # already sent first frame
-        engine._connected = True
+        engine._set_connected(True)
 
         sent_frames = []
         mock_ws = MagicMock()
@@ -239,7 +240,7 @@ class TestIFlytekRTASREngine:
             api_key="test_key",
             api_secret="test_secret",
         )
-        engine._connected = True
+        engine._set_connected(True)
         received_segments = []
         engine.set_segment_callback(lambda seg: received_segments.append(seg))
 
@@ -273,7 +274,7 @@ class TestIFlytekRTASREngine:
             api_key="test_key",
             api_secret="test_secret",
         )
-        engine._connected = True
+        engine._set_connected(True)
         partial_texts = []
         engine.set_partial_callback(lambda text: partial_texts.append(text))
 
@@ -304,7 +305,7 @@ class TestIFlytekRTASREngine:
             api_key="test_key",
             api_secret="test_secret",
         )
-        engine._connected = True
+        engine._set_connected(True)
         errors = []
         engine.set_error_callback(lambda msg: errors.append(msg))
 
@@ -359,3 +360,156 @@ class TestIFlytekRTASREngine:
         date_str = params["date"]
         assert "GMT" in date_str
         assert "," in date_str  # RFC 1123: "Wed, 05 Jun 2026 10:00:00 GMT"
+
+    def test_connection_guard_thread_safety(self):
+        """_is_connected_safe and _set_connected are thread-safe."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        assert not engine._is_connected_safe()
+
+        engine._set_connected(True)
+        assert engine._is_connected_safe()
+
+        engine._set_connected(False)
+        assert not engine._is_connected_safe()
+
+    def test_is_connected_property_uses_safe_guard(self):
+        """is_connected property delegates to _is_connected_safe."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        assert not engine.is_connected
+
+        engine._set_connected(True)
+        assert engine.is_connected
+
+    def test_feed_audio_bounds_buffer(self):
+        """feed_audio should bound the internal buffer to MAX_BUFFER_BYTES."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine, MAX_BUFFER_BYTES
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        # Feed a large chunk of audio while not connected (so it buffers)
+        # 2 seconds of float32 audio at 16kHz = 32000 float32 samples
+        large_audio = np.ones(32000, dtype=np.float32)
+
+        # Feed enough to exceed MAX_BUFFER_BYTES
+        bytes_per_chunk = 32000 * 2  # int16 = 2 bytes per sample
+        chunks_to_overflow = (MAX_BUFFER_BYTES // bytes_per_chunk) + 3
+
+        for _ in range(chunks_to_overflow):
+            engine.feed_audio(large_audio)
+
+        # Buffer should have been bounded
+        with engine._audio_lock:
+            total_bytes = sum(len(b) for b in engine._audio_buffer)
+        assert total_bytes <= MAX_BUFFER_BYTES + (bytes_per_chunk * 2)  # some slack
+
+    def test_feed_audio_skips_send_when_disconnected(self):
+        """feed_audio should not try to send when not connected."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        engine._set_connected(False)  # explicitly disconnected
+
+        # Should not raise — just buffers
+        audio = np.ones(1600, dtype=np.float32)
+        engine.feed_audio(audio)
+
+        # Audio should be in buffer
+        with engine._audio_lock:
+            assert len(engine._audio_buffer) > 0
+
+    def test_session_expiry_when_disconnected(self):
+        """_check_session_expiry returns False when not connected."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        engine._set_connected(False)
+        assert not engine._check_session_expiry()
+
+    def test_session_expiry_when_under_limit(self):
+        """_check_session_expiry returns False when session is young."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        engine._set_connected(True)
+        engine._session_start = time.perf_counter()  # just started
+        assert not engine._check_session_expiry()
+
+    def test_stop_disconnects_safely(self):
+        """stop() should use thread-safe setter and mark stop_requested."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        engine._running = True
+        engine._set_connected(True)
+        engine.stop()
+        assert engine._stop_requested
+        assert not engine._is_connected_safe()
+
+    def test_buffer_duration_property(self):
+        """buffer_duration should estimate buffered audio correctly."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine, SAMPLE_RATE
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        assert engine.buffer_duration == 0.0
+
+        # Feed some audio while disconnected
+        audio = np.ones(8000, dtype=np.float32)  # 0.5s
+        engine.feed_audio(audio)
+
+        # buffer_duration should be > 0 (audio is buffered as int16)
+        assert engine.buffer_duration > 0.0
+
+    def test_current_partial_property(self):
+        """current_partial returns the last partial text."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        assert engine.current_partial == ""
+
+        with engine._partial_lock:
+            engine._partial_text = "hello world"
+        assert engine.current_partial == "hello world"
+
+    def test_error_callback_inherited_from_abc(self):
+        """set_error_callback is available via the ABC without hasattr."""
+        from src.asr.iflytek_engine import IFlytekRTASREngine
+
+        engine = IFlytekRTASREngine(
+            app_id="test_app",
+            api_key="test_key",
+        )
+        errors = []
+        engine.set_error_callback(lambda msg: errors.append(msg))
+        assert engine._on_error is not None
+        engine._on_error("test")
+        assert errors == ["test"]
