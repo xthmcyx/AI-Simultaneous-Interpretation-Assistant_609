@@ -9,8 +9,12 @@ audio:
 
 # ASR settings
 asr:
-  engine: iflytek               # ASR engine: iflytek | sapi | voice_typing
+  engine: whisper               # ASR engine: whisper (local, no key) | iflytek | sapi | voice_typing
   language: en_us               # Source language: en_us (English), zh_cn (Chinese)
+  whisper:
+    model_size: small           # tiny | base | small | medium | large-v3 (bigger = more accurate, slower)
+    device: cpu                 # cpu (Apple Silicon has no CUDA)
+    compute_type: int8          # int8 (fast, low memory) | float32 (more accurate)
   iflytek:
     app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
     api_key: ""                 # iFlytek API Key
