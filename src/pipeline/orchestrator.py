@@ -159,8 +159,7 @@ class PipelineOrchestrator:
             self.streaming_asr = self._create_asr_engine()
             self.streaming_asr.set_segment_callback(self._on_asr_segment)
             self.streaming_asr.set_partial_callback(self._on_asr_partial)
-            if hasattr(self.streaming_asr, 'set_error_callback'):
-                self.streaming_asr.set_error_callback(self._handle_error)
+            self.streaming_asr.set_error_callback(self._handle_error)
 
             # 3. Initialize translation engine
             self.translation_engine = LLMTranslationEngine(
