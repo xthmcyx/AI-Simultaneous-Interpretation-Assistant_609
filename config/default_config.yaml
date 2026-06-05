@@ -9,13 +9,17 @@ audio:
 
 # ASR settings
 asr:
-  engine: iflytek               # ASR engine: iflytek
+  engine: iflytek               # ASR engine: iflytek | sapi | voice_typing
   language: en_us               # Source language: en_us (English), zh_cn (Chinese)
   iflytek:
     app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
     api_key: ""                 # iFlytek API Key
     api_secret: ""              # iFlytek API Secret (required for IAT HMAC-SHA256 auth)
     ws_url: "wss://ws-api.xfyun.cn/v2/iat"  # IAT WebSocket endpoint
+  voice_typing:
+    poll_interval_ms: 300       # How often to check for new text (ms)
+    pause_timeout_ms: 1500      # Pause duration before committing pending text (ms)
+    max_text_length: 5000       # Max characters to keep in the text box
 
 # Translation settings
 translation:
