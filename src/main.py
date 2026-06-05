@@ -10,9 +10,10 @@ import io
 for _stream_name in ("stdout", "stderr"):
     _stream = getattr(sys, _stream_name)
     if hasattr(_stream, "buffer") and _stream.encoding.lower() in ("gbk", "cp936", "cp1252"):
-        setattr(sys, _stream_name,
-                io.TextIOWrapper(_stream.buffer, encoding="utf-8", errors="replace"))
-        getattr(sys, _stream_name).encoding = "utf-8"
+        _new_stream = io.TextIOWrapper(
+            _stream.buffer, encoding="utf-8", errors="replace"
+        )
+        setattr(sys, _stream_name, _new_stream)
 
 # ── SSL Workaround for Windows ─────────────────────────────────
 # HuggingFace Hub (used by faster-whisper) uses httpx for HTTPS.

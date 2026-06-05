@@ -193,11 +193,14 @@ class PipelineOrchestrator:
             self.audio_capture.start()
             self._start_asr_thread()
 
-            # 7. Start TTS async loop
-            if self._tts_enabled and self.tts_queue:
-                self._start_tts_loop()
+            # 7. Start async event loop (ALWAYS needed for translation + correction)
+            self._start_event_loop()
 
-            # 8. Start correction thread
+            # 8. Start TTS inside the event loop if enabled
+            if self._tts_enabled and self.tts_queue:
+                self._start_tts_queue()
+
+            # 9. Start correction thread
             if self._correction_enabled:
                 self._start_correction_thread()
 
@@ -278,6 +281,9 @@ class PipelineOrchestrator:
 
         # Start translation (asynchronous, runs in event loop)
         if self.translation_engine and self._event_loop:
+            if not self._event_loop.is_running():
+                logger.warning("Event loop stopped — restarting")
+                self._start_event_loop()
             latency_tracker.start("translation")
             asyncio.run_coroutine_threadsafe(
                 self._translate_segment(segment), self._event_loop
@@ -390,26 +396,50 @@ class PipelineOrchestrator:
         )
         self._asr_thread.start()
 
-    def _start_tts_loop(self):
-        """Start the TTS async event loop in a background thread."""
-        def tts_loop():
+    def _start_event_loop(self):
+        """Start the shared async event loop in a background thread.
+
+        This event loop is ALWAYS started — it is required by translation
+        and correction, not just TTS. Without it, translation tasks never
+        execute and the GUI freezes.
+        """
+        def loop_body():
             self._event_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._event_loop)
-
-            # Connect sentence accumulator to TTS
+            # Register the sentence accumulator for TTS
             self.sentence_accumulator.set_sentence_callback(
                 self._on_sentence_complete
             )
-
-            self._event_loop.run_until_complete(self.tts_queue.start())
-
             try:
                 self._event_loop.run_forever()
             except Exception:
                 pass
+            logger.info("Event loop exited")
 
-        thread = threading.Thread(target=tts_loop, daemon=True)
+        thread = threading.Thread(
+            target=loop_body, daemon=True, name="pipeline-event-loop"
+        )
         thread.start()
+        # Wait briefly for the event loop to be ready
+        deadline = time.time() + 3.0
+        while self._event_loop is None and time.time() < deadline:
+            time.sleep(0.05)
+        if self._event_loop is None:
+            raise RuntimeError("Timed out waiting for event loop to start")
+
+    def _start_tts_queue(self):
+        """Schedule the TTS queue inside the event loop."""
+        asyncio.run_coroutine_threadsafe(
+            self.tts_queue.start(), self._event_loop
+        )
+
+    # ── deprecated alias (kept for backward compat) ──────────────────
+
+    def _start_tts_loop(self):
+        """Legacy alias — now _start_event_loop + _start_tts_queue."""
+        self._start_event_loop()
+        if self.tts_queue:
+            self._start_tts_queue()
 
     def _start_correction_thread(self):
         """Start the periodic correction check thread."""
