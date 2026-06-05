@@ -37,9 +37,18 @@ def _merge_dicts(base: dict, override: dict) -> dict:
 class Config:
     """Application configuration with YAML + env var support."""
 
+    # Path where settings dialog persists user overrides
+    USER_CONFIG_PATH = Path(os.path.expanduser("~")) / ".ai_sia_config.yaml"
+
     def __init__(self, config_path: Optional[Path] = None):
         self._config = _load_yaml(config_path or DEFAULT_CONFIG_PATH)
         self._prompts = _load_yaml(PROMPTS_CONFIG_PATH)
+
+        # Merge persisted user settings (saved via settings dialog)
+        user_data = _load_yaml(self.USER_CONFIG_PATH)
+        if user_data:
+            self._config = _merge_dicts(self._config, user_data)
+
         self._apply_env_overrides()
 
     def _apply_env_overrides(self):

@@ -1,5 +1,9 @@
 """Settings dialog for configuring API keys, model, and preferences."""
 
+import os
+import yaml
+from pathlib import Path
+
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QLineEdit, QComboBox, QCheckBox, QPushButton,
@@ -9,6 +13,9 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from ..config import config
+
+# User config file path (separate from default config so it survives updates)
+USER_CONFIG_PATH = Path(os.path.expanduser("~")) / ".ai_sia_config.yaml"
 
 
 def _form_label(text: str) -> str:
@@ -291,41 +298,58 @@ class SettingsDialog(QDialog):
         self.tts_voice_combo.setCurrentText(config.tts_voice)
 
     def _save_settings(self):
-        """Save settings (in-memory only; persistent storage TBD)."""
-        config._config["api"] = config._config.get("api", {})
-        config._config["api"]["openai"] = {
-            "api_key": self.openai_key_input.text(),
-            "base_url": self.openai_url_input.text(),
-        }
-        config._config["api"]["anthropic"] = {
-            "api_key": self.anthropic_key_input.text(),
-        }
-        config._config["api"]["deepseek"] = {
-            "api_key": self.deepseek_key_input.text(),
-            "base_url": self.deepseek_url_input.text(),
-        }
-        config._config["api"]["zhipu"] = {
-            "api_key": self.zhipu_key_input.text(),
-            "base_url": self.zhipu_url_input.text(),
+        """Save settings persistently to ~/.ai_sia_config.yaml."""
+        data = {
+            "api": {
+                "openai": {
+                    "api_key": self.openai_key_input.text(),
+                    "base_url": self.openai_url_input.text(),
+                },
+                "anthropic": {
+                    "api_key": self.anthropic_key_input.text(),
+                },
+                "deepseek": {
+                    "api_key": self.deepseek_key_input.text(),
+                    "base_url": self.deepseek_url_input.text(),
+                },
+                "zhipu": {
+                    "api_key": self.zhipu_key_input.text(),
+                    "base_url": self.zhipu_url_input.text(),
+                },
+            },
+            "translation": {
+                "engine": self.translation_engine_combo.currentText(),
+                "model": self.model_combo.currentText(),
+                "temperature": float(self.temperature_combo.currentText()),
+            },
+            "asr": {
+                "model_size": self.asr_model_combo.currentText(),
+                "compute_type": self.compute_type_combo.currentText(),
+                "vad_enabled": self.vad_checkbox.isChecked(),
+            },
+            "tts": {
+                "enabled": self.tts_enabled_checkbox.isChecked(),
+                "voice": self.tts_voice_combo.currentText(),
+                "rate": self.tts_rate_combo.currentText(),
+            },
         }
 
-        config._config["translation"] = {
-            "engine": self.translation_engine_combo.currentText(),
-            "model": self.model_combo.currentText(),
-            "temperature": float(self.temperature_combo.currentText()),
-        }
+        # Write to disk
+        try:
+            with open(USER_CONFIG_PATH, "w", encoding="utf-8") as f:
+                yaml.safe_dump(data, f, allow_unicode=True, default_flow_style=False)
+        except Exception as e:
+            QMessageBox.warning(self, "Save Failed", f"Could not write config:\n{e}")
+            return
 
-        config._config["asr"] = {
-            "model_size": self.asr_model_combo.currentText(),
-            "compute_type": self.compute_type_combo.currentText(),
-            "vad_enabled": self.vad_checkbox.isChecked(),
-        }
+        # Also update in-memory config for immediate use without restart
+        config._config["api"] = data["api"]
+        config._config["translation"] = data["translation"]
+        config._config["asr"] = data["asr"]
+        config._config["tts"] = data["tts"]
 
-        config._config["tts"] = {
-            "enabled": self.tts_enabled_checkbox.isChecked(),
-            "voice": self.tts_voice_combo.currentText(),
-            "rate": self.tts_rate_combo.currentText(),
-        }
-
-        QMessageBox.information(self, "设置已保存", "Settings saved successfully.\n部分设置需重启后生效。")
+        QMessageBox.information(
+            self, "Saved",
+            "Settings saved.\nChanges take effect on next pipeline start."
+        )
         self.accept()
