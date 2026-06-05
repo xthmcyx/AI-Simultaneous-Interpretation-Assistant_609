@@ -1,14 +1,38 @@
-"""Control panel widget with start/stop, settings, and status."""
+"""Control panel widget with start/stop, settings, status, and audio monitor."""
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QComboBox, QLabel, QGroupBox, QSlider,
+    QComboBox, QLabel, QGroupBox, QSlider, QProgressBar,
+    QTextEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
 from ..pipeline.orchestrator import PipelineState
 from ..audio.capture import AudioSource
 from .status_indicator import StatusIndicator
+
+
+class AudioLevelBar(QProgressBar):
+    """Compact audio level indicator."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(0, 100)
+        self.setValue(0)
+        self.setTextVisible(False)
+        self.setFixedHeight(10)
+        self.setStyleSheet("""
+            QProgressBar {
+                background-color: #1a1a2e;
+                border: 1px solid #3a3a5a;
+                border-radius: 3px;
+            }
+            QProgressBar::chunk {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+                    stop:0 #2ed573, stop:0.6 #ffa502, stop:1 #ff4757);
+                border-radius: 2px;
+            }
+        """)
 
 
 class ControlPanel(QWidget):
@@ -108,6 +132,47 @@ class ControlPanel(QWidget):
         self.quit_btn.setObjectName("secondary")
         self.quit_btn.clicked.connect(self.quit_clicked.emit)
         layout.addWidget(self.quit_btn)
+
+        # ── Audio Level Monitor ────────────────────────────
+        monitor_group = QGroupBox("🎙️ 音频输入 Audio Monitor")
+        monitor_layout = QVBoxLayout(monitor_group)
+        monitor_layout.setSpacing(4)
+
+        level_row = QHBoxLayout()
+        level_row.addWidget(QLabel("电平:"))
+        self.audio_level_bar = AudioLevelBar()
+        level_row.addWidget(self.audio_level_bar, 1)
+        self.audio_level_label = QLabel("0%")
+        self.audio_level_label.setFixedWidth(36)
+        self.audio_level_label.setStyleSheet("color: #888; font-size: 11px;")
+        level_row.addWidget(self.audio_level_label)
+        monitor_layout.addLayout(level_row)
+
+        self.audio_status_label = QLabel("等待启动...")
+        self.audio_status_label.setStyleSheet("color: #888; font-size: 11px; padding: 2px 0;")
+        self.audio_status_label.setWordWrap(True)
+        monitor_layout.addWidget(self.audio_status_label)
+
+        layout.addWidget(monitor_group)
+
+        # ── Live Text Preview ──────────────────────────────
+        text_group = QGroupBox("📝 实时识别 Live Text")
+        text_layout = QVBoxLayout(text_group)
+        self.live_text_edit = QTextEdit()
+        self.live_text_edit.setReadOnly(True)
+        self.live_text_edit.setMaximumHeight(80)
+        self.live_text_edit.setStyleSheet("""
+            QTextEdit {
+                background-color: #1a1a2e;
+                color: #c8c8d4;
+                border: 1px solid #3a3a5a;
+                border-radius: 4px;
+                font-size: 12px;
+                padding: 4px;
+            }
+        """)
+        text_layout.addWidget(self.live_text_edit)
+        layout.addWidget(text_group)
 
         # ── Status ───────────────────────────────────────
         self.status_indicator = StatusIndicator()

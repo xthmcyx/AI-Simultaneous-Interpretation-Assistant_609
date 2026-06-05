@@ -311,12 +311,28 @@ class MainWindow(QMainWindow):
             self._current_en = event.new_text
 
     def _on_error(self, error_msg: str):
-        """Handle pipeline errors."""
-        self.statusBar().showMessage(f"错误 Error: {error_msg}")
-        QMessageBox.warning(self, "错误 Error", error_msg)
+        """Handle pipeline errors — non-modal so it doesn't freeze the UI."""
+        self.statusBar().showMessage(f"Error: {error_msg[:80]}")
+        logger = __import__('logging').getLogger(__name__)
+        logger.error("Pipeline error: %s", error_msg)
 
     def _on_status_update(self, status: dict):
         """Handle status updates from the pipeline."""
+        # Update audio level meter
+        level = status.get("audio_level", 0)
+        chunks = status.get("audio_chunks", 0)
+        self.control_panel.audio_level_bar.setValue(level)
+        self.control_panel.audio_level_label.setText(f"{level}%")
+        if chunks > 0:
+            self.control_panel.audio_status_label.setText(
+                f"Active — {chunks} chunks | buffer {status.get('buffer_duration', 0):.1f}s"
+            )
+        else:
+            if status.get("state") == "running":
+                self.control_panel.audio_status_label.setText("Waiting for audio...")
+            else:
+                self.control_panel.audio_status_label.setText("Waiting...")
+
         # Update status indicator
         indicators = {
             "audio": "ok" if status.get("buffer_duration", 0) > 0 else "idle",
@@ -333,12 +349,28 @@ class MainWindow(QMainWindow):
         segments = status.get("segments_processed", 0)
         corrections = status.get("corrections_applied", 0)
         self.statusBar().showMessage(
-            f"运行中 Running | 已处理 {segments} 段 | 修正 {corrections} 次"
+            f"Running | Segments: {segments} | Corrections: {corrections} | Level: {level}%"
         )
 
     def _on_poll_status(self, status: dict):
         """Handle periodic status poll."""
         self._on_status_update(status)
+
+    def _on_partial_en(self, text: str):
+        """Handle partial English text."""
+        if self._overlay and self._overlay.isVisible():
+            self._overlay.set_partial_en(text)
+        # Echo to live text box in control panel
+        if text:
+            self.control_panel.live_text_edit.setPlainText(text)
+            cursor = self.control_panel.live_text_edit.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.control_panel.live_text_edit.setTextCursor(cursor)
+
+    def _on_partial_zh(self, text: str):
+        """Handle partial Chinese text."""
+        if self._overlay and self._overlay.isVisible():
+            self._overlay.set_partial_zh(text)
 
     # ── Overlay Management ────────────────────────────────────
 

@@ -185,10 +185,13 @@ class PipelineOrchestrator:
                 self.corrector.set_correction_callback(self._on_correction_applied)
                 self.corrector.start()
 
-            # 6. Start subsystems
+            # 6. Start subsystems in CORRECT order:
+            #    a) ASR model first (heavy, blocking)
+            #    b) Audio capture BEFORE ASR processing thread
+            #    c) ASR processing thread LAST (reads from audio buffer)
             self.streaming_asr.start()
-            self._start_asr_thread()
             self.audio_capture.start()
+            self._start_asr_thread()
 
             # 7. Start TTS async loop
             if self._tts_enabled and self.tts_queue:
@@ -420,6 +423,12 @@ class PipelineOrchestrator:
 
     def get_status(self) -> dict:
         """Get pipeline status for GUI display."""
+        audio_level = 0
+        audio_chunks = 0
+        if self.audio_capture:
+            audio_level = self.audio_capture.current_level_percent
+            audio_chunks = self.audio_capture.total_chunks
+
         return {
             "state": self.state.value,
             "buffer_duration": (
@@ -427,6 +436,8 @@ class PipelineOrchestrator:
                 if self.audio_capture
                 else 0
             ),
+            "audio_level": audio_level,
+            "audio_chunks": audio_chunks,
             "segments_processed": len(self.segment_store),
             "corrections_applied": self.correction_merger.total_corrections,
             "corrections_pending": self.correction_merger.unacknowledged_count,

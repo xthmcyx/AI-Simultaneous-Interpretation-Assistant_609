@@ -63,6 +63,18 @@ class AudioCapture:
         self._device_index: Optional[int] = None
         self._on_error: Optional[Callable[[str], None]] = None
 
+        # Runtime stats for GUI monitoring
+        self.current_rms: float = 0.0
+        self.total_chunks: int = 0
+        self._rms_alpha: float = 0.3  # smoothing factor for RMS meter
+
+    @property
+    def current_level_percent(self) -> int:
+        """Current audio level 0-100 for the level meter."""
+        # RMS of silence is ~0.001, normal speech ~0.1-0.3, clipping 0.5+
+        level = min(100, int(self.current_rms * 300))
+        return max(0, level)
+
     def set_error_callback(self, callback: Callable[[str], None]):
         """Set a callback for error notifications."""
         self._on_error = callback
@@ -126,6 +138,13 @@ class AudioCapture:
         if in_data and self._running:
             audio_array = np.frombuffer(in_data, dtype=np.float32)
             self.buffer.write(audio_array)
+
+            # Update RMS level for the GUI meter
+            rms = float(np.sqrt(np.mean(np.square(audio_array))))
+            self.current_rms = (
+                self._rms_alpha * rms + (1 - self._rms_alpha) * self.current_rms
+            )
+            self.total_chunks += 1
 
         return (None, pyaudio.paContinue)
 
