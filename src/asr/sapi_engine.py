@@ -50,6 +50,7 @@ class WindowsSAPIEngine(ASREngine):
         self._com_thread: Optional[threading.Thread] = None
         self._stop_event: Optional[threading.Event] = None
         self._com_thread_id: int = 0
+        self._com_thread_lock = threading.Lock()  # protects _com_thread_id
 
         # Segment timestamp tracking
         self._segment_start: float = 0.0
@@ -107,9 +108,11 @@ class WindowsSAPIEngine(ASREngine):
             import win32gui
             import win32con
 
-            if self._com_thread_id:
+            with self._com_thread_lock:
+                tid = self._com_thread_id
+            if tid:
                 win32gui.PostThreadMessage(
-                    self._com_thread_id, win32con.WM_QUIT, 0, 0
+                    tid, win32con.WM_QUIT, 0, 0
                 )
         except Exception:
             pass
@@ -209,7 +212,9 @@ class WindowsSAPIEngine(ASREngine):
         pythoncom.CoInitialize()
         try:
             # Record the COM thread ID so we can post quit messages
-            self._com_thread_id = win32api.GetCurrentThreadId()
+            tid = win32api.GetCurrentThreadId()
+            with self._com_thread_lock:
+                self._com_thread_id = tid
 
             # Create in-process recognizer (dynamic dispatch avoids
             # MakePy metaclass conflict on Python 3.13+)
@@ -282,7 +287,11 @@ class WindowsSAPIEngine(ASREngine):
             self._segment_start = time.perf_counter()
 
             while not self._stop_event.is_set():
-                pythoncom.PumpWaitingMessages()
+                try:
+                    pythoncom.PumpWaitingMessages()
+                except Exception:
+                    logger.debug("COM pump transient error", exc_info=True)
+                    time.sleep(0.1)  # brief pause before retrying
 
         except Exception as e:
             if self._running:
@@ -298,8 +307,8 @@ class WindowsSAPIEngine(ASREngine):
             try:
                 if self._events_proxy:
                     self._events_proxy = None
-            except Exception:
-                pass
+            except Exception as e:
+                logger.error("COM event sink OnRecognition error: %s", e)
             self._grammar = None
             self._recognizer = None
             pythoncom.CoUninitialize()
@@ -320,17 +329,21 @@ class WindowsSAPIEngine(ASREngine):
         self._last_text = text
         elapsed = time.perf_counter() - self._segment_start
 
-        # Emit as partial first, then as finalized segment
-        self._emit_partial(text)
+        try:
+            # Emit as partial first, then as finalized segment
+            self._emit_partial(text)
 
-        segment = ASRSegment(
-            text=text,
-            start_time=max(0, elapsed - 3.0),  # rough estimate
-            end_time=elapsed,
-            is_final=True,
-            confidence=0.7,  # SAPI doesn't give fine-grained confidence
-        )
-        self._emit_segment(segment)
+            segment = ASRSegment(
+                text=text,
+                start_time=max(0, elapsed - 3.0),  # rough estimate
+                end_time=elapsed,
+                is_final=True,
+                confidence=0.7,  # SAPI doesn't give fine-grained confidence
+            )
+            self._emit_segment(segment)
+        except Exception:
+            logger.debug("Callback exception in _handle_recognition", exc_info=True)
+
         logger.debug("SAPI recognized: %s", text[:80])
 
 
