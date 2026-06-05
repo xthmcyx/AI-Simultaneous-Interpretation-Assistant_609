@@ -95,6 +95,84 @@ def get_main_stylesheet(is_dark: bool = True) -> str:
         background-color: {t["bg_secondary"]};
     }}
 
+    QPushButton#startBtn {{
+        background-color: {t["accent"]};
+        color: white;
+        border: none;
+        border-radius: 10px;
+        padding: 14px 48px;
+        font-size: 18px;
+        font-weight: bold;
+        min-width: 160px;
+    }}
+
+    QPushButton#startBtn:hover {{
+        background-color: {t["accent_hover"]};
+    }}
+
+    QPushButton#startBtn:disabled {{
+        background-color: {t["bg_tertiary"]};
+        color: {t["text_secondary"]};
+    }}
+
+    QPushButton#danger {{
+        background-color: transparent;
+        color: {t["error"]};
+        border: 1px solid {t["error"]};
+        border-radius: 8px;
+        padding: 8px 18px;
+        font-weight: bold;
+    }}
+
+    QPushButton#danger:hover {{
+        background-color: {t["error"]};
+        color: white;
+    }}
+
+    QPushButton#toggleBtn {{
+        background-color: {t["bg_secondary"]};
+        color: {t["text_primary"]};
+        border: 2px solid {t["border"]};
+        border-radius: 10px;
+        padding: 8px;
+        font-size: 16px;
+        min-width: 40px;
+        min-height: 40px;
+    }}
+
+    QPushButton#toggleBtn:checked {{
+        border-color: {t["accent"]};
+        background-color: {t["bg_tertiary"]};
+    }}
+
+    QPushButton#toolbarBtn {{
+        background-color: transparent;
+        color: {t["text_secondary"]};
+        border: 1px solid {t["border"]};
+        border-radius: 4px;
+        padding: 4px 8px;
+        font-size: 12px;
+    }}
+
+    QPushButton#toolbarBtn:hover {{
+        background-color: {t["bg_secondary"]};
+        color: {t["text_primary"]};
+    }}
+
+    QComboBox#toolbarCombo {{
+        background-color: {t["bg_secondary"]};
+        color: {t["text_primary"]};
+        border: 1px solid {t["border"]};
+        border-radius: 4px;
+        padding: 3px 8px;
+        font-size: 12px;
+    }}
+
+    QComboBox#toolbarCombo::drop-down {{
+        border: none;
+        width: 16px;
+    }}
+
     QComboBox {{
         background-color: {t["bg_secondary"]};
         color: {t["text_primary"]};
