@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 from typing import Optional, Callable
 
 import numpy as np
@@ -52,6 +53,10 @@ class VoiceTypingEngine(ASREngine):
         self._last_append_time: float = 0.0
         self._text_lock = threading.Lock()
 
+        # Segment queue — filled by _poll_text (Qt main thread), drained by collect_results (any thread)
+        self._segment_queue: deque[ASRSegment] = deque()
+        self._queue_lock = threading.Lock()
+
         # Poll timer
         self._poll_timer = None
 
@@ -60,9 +65,6 @@ class VoiceTypingEngine(ASREngine):
         self._poll_interval_ms = config.get("asr.voice_typing.poll_interval_ms", 300)
         self._pause_timeout_ms = config.get("asr.voice_typing.pause_timeout_ms", 1500)
         self._max_text_length = config.get("asr.voice_typing.max_text_length", 5000)
-
-        # Error propagation
-        self._on_error_cb: Optional[Callable[[str], None]] = None
 
     # ── Lifecycle ──────────────────────────────────────────────────
 
@@ -152,24 +154,15 @@ class VoiceTypingEngine(ASREngine):
     def collect_results(self) -> list[ASRSegment]:
         """Return any newly completed segments (called by orchestrator).
 
-        This is the primary integration point — called by the ASR feeder
-        thread every ~0.5s. We poll the dialog text, extract new sentences,
-        and emit them through callbacks.
+        Thread-safe — drains the segment queue populated by _poll_text
+        (Qt main thread) without accessing dialog widgets directly.
         """
-        if not self._dialog or not self._running:
-            return []
-
-        full_text = self._dialog.get_full_text()
-        segments = self._extract_new_segments(full_text)
-
-        if segments:
-            self._dialog.mark_committed(full_text)
-
-        return segments
-
-    def set_error_callback(self, callback: Callable[[str], None]):
-        """Set a callback for non-fatal errors."""
-        self._on_error_cb = callback
+        with self._queue_lock:
+            if not self._segment_queue:
+                return []
+            result = list(self._segment_queue)
+            self._segment_queue.clear()
+            return result
 
     # ── Text extraction (sentence splitting) ──────────────────────
 
@@ -208,26 +201,34 @@ class VoiceTypingEngine(ASREngine):
             self._last_append_time = time.monotonic()
 
             # Find what's new
-            new_text = ""
             if full_text.startswith(self._last_text):
                 new_text = full_text[len(self._last_text):]
             else:
-                # Text was edited — treat everything after overlap as new
-                # or start fresh if completely different
-                new_text = full_text
+                # User edited text — full reset: emit any pending, then
+                # start fresh tracking from the new full text
+                segments = self._split_pending_locked()
+                self._pending_text = ""
+                self._last_text = full_text
+                # Emit partial with the new full text so the downstream
+                # sees the reset state
+                self._emit_partial(full_text)
+                return segments
 
             self._last_text = full_text
 
-        if not new_text.strip():
-            return []
+            if not new_text.strip():
+                return []
 
-        with self._text_lock:
             # Append to pending
             self._pending_text += new_text
 
             # Trim to max length
             if len(self._pending_text) > self._max_text_length:
                 self._pending_text = self._pending_text[-self._max_text_length:]
+
+            # Emit accumulated pending text as partial for live feedback
+            if self._pending_text.strip():
+                self._emit_partial(self._pending_text)
 
             # Split on sentence boundaries
             return self._split_pending_locked()
@@ -300,16 +301,21 @@ class VoiceTypingEngine(ASREngine):
     # ── Polling ───────────────────────────────────────────────────
 
     def _poll_text(self):
-        """Called by QTimer — poll dialog text and emit any new segments.
+        """Called by QTimer — poll dialog text and enqueue new segments.
 
-        This runs on the Qt main thread (timer is created in start()).
+        This runs on the Qt main thread (timer is created in start()),
+        so it is safe to access dialog widgets here.
         """
         if not self._running or not self._dialog:
             return
 
         try:
             full_text = self._dialog.get_full_text()
-            self._extract_new_segments(full_text)
+            segments = self._extract_new_segments(full_text)
+            if segments:
+                with self._queue_lock:
+                    self._segment_queue.extend(segments)
+                self._dialog.mark_committed(full_text)
         except Exception as e:
             logger.error("Poll error: %s", e, exc_info=True)
 
@@ -327,8 +333,8 @@ class VoiceTypingEngine(ASREngine):
             logger.debug("Win+H simulated successfully")
         except Exception as e:
             logger.warning("Could not simulate Win+H: %s", e)
-            if self._on_error_cb:
-                self._on_error_cb(
+            if self._on_error:
+                self._on_error(
                     "无法自动触发语音输入。请手动按 Win+H 激活语音键入。"
                 )
 
@@ -383,9 +389,9 @@ class VoiceTypingEngine(ASREngine):
     def _handle_error(self, msg: str):
         """Report a non-fatal error."""
         logger.error(msg)
-        if self._on_error_cb:
+        if self._on_error:
             try:
-                self._on_error_cb(msg)
+                self._on_error(msg)
             except Exception:
                 pass
 

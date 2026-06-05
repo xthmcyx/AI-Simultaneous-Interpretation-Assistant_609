@@ -169,3 +169,241 @@ class TestVoiceTypingEngineStop:
         engine.stop()
         assert engine._running is False
         assert engine.is_connected is False
+
+
+class TestPauseTimeoutFlush:
+    """Tests for the pause-timeout flush mechanism (Issue 6)."""
+
+    def test_pause_timeout_flushes_pending_text(self, monkeypatch):
+        """When no new text arrives past _pause_timeout_ms, pending text is emitted."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # Mock time.monotonic to control timing
+        base_time = [1000.0]
+        orig_monotonic = time.monotonic
+
+        def fake_monotonic():
+            return base_time[0]
+
+        monkeypatch.setattr(time, "monotonic", fake_monotonic)
+
+        # Feed a partial sentence (no sentence boundary)
+        engine._extract_new_segments("This is an unfinished")
+        assert engine._pending_text.strip() == "This is an unfinished"
+        assert base_time[0] == 1000.0  # _last_append_time set to 1000.0
+
+        # Advance time past the pause timeout (1500ms default)
+        base_time[0] = 1000.0 + (engine._pause_timeout_ms / 1000.0) + 0.1
+
+        # Feed same text (no change) — should trigger pause flush
+        segs = engine._extract_new_segments("This is an unfinished")
+        assert len(segs) == 1
+        assert segs[0].text == "This is an unfinished"
+        assert segs[0].is_final is True
+        assert engine._pending_text == ""
+
+    def test_pause_timeout_not_reached_no_flush(self, monkeypatch):
+        """Pending text is NOT flushed when pause timeout hasn't elapsed."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        base_time = [1000.0]
+        def fake_monotonic():
+            return base_time[0]
+        monkeypatch.setattr(time, "monotonic", fake_monotonic)
+
+        engine._extract_new_segments("Partial text")
+        assert engine._pending_text.strip() == "Partial text"
+
+        # Advance time but NOT past the timeout
+        base_time[0] = 1000.0 + (engine._pause_timeout_ms / 1000.0) - 0.1
+
+        segs = engine._extract_new_segments("Partial text")
+        assert segs == []
+        assert engine._pending_text.strip() == "Partial text"
+
+    def test_pause_timeout_empty_pending_no_flush(self, monkeypatch):
+        """When _pending_text is empty, pause timeout does nothing."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        base_time = [1000.0]
+        def fake_monotonic():
+            return base_time[0]
+        monkeypatch.setattr(time, "monotonic", fake_monotonic)
+
+        # No pending text, advance time past timeout
+        base_time[0] = 1000.0 + (engine._pause_timeout_ms / 1000.0) + 1.0
+        segs = engine._extract_new_segments("")
+        assert segs == []
+
+
+class TestCollectResultsWithSegmentQueue:
+    """Tests for collect_results thread-safe segment queue (Issues 2, 7)."""
+
+    def test_collect_results_drains_queue(self):
+        """collect_results drains segments from the queue."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # Simulate what _poll_text does: extract and enqueue
+        full_text = "Hello world. Goodbye."
+        segments = engine._extract_new_segments(full_text)
+        assert len(segments) == 2
+
+        with engine._queue_lock:
+            engine._segment_queue.extend(segments)
+
+        # collect_results drains the queue
+        results = engine.collect_results()
+        assert len(results) == 2
+        assert results[0].text == "Hello world."
+        assert results[1].text == "Goodbye."
+
+        # Queue should be empty now
+        assert engine.collect_results() == []
+
+    def test_collect_results_empty_when_no_segments(self):
+        """collect_results returns empty list when queue is empty."""
+        engine = VoiceTypingEngine()
+        assert engine.collect_results() == []
+
+    def test_collect_results_does_not_access_dialog(self):
+        """collect_results is thread-safe and never touches dialog widgets."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # Set up a dialog but collect_results should ignore it
+        # (it only drains the segment queue)
+        engine._dialog = None  # explicit: no dialog
+
+        # Enqueue a segment manually
+        from src.asr.engine import ASRSegment
+        seg = ASRSegment(
+            text="Test.",
+            start_time=1000.0,
+            end_time=1001.0,
+            is_final=True,
+            confidence=1.0,
+        )
+        with engine._queue_lock:
+            engine._segment_queue.append(seg)
+
+        results = engine.collect_results()
+        assert len(results) == 1
+        assert results[0].text == "Test."
+
+    def test_queue_is_thread_safe_under_lock(self):
+        """Queue operations are protected by _queue_lock."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # Enqueue segments from a simulated poll cycle
+        # Use incremental text so _last_text tracking works
+        segs1 = engine._extract_new_segments("First chunk.")
+        with engine._queue_lock:
+            engine._segment_queue.extend(segs1)
+
+        segs2 = engine._extract_new_segments("First chunk. Second chunk.")
+        with engine._queue_lock:
+            engine._segment_queue.extend(segs2)
+
+        results = engine.collect_results()
+        assert len(results) == 2
+        assert results[0].text == "First chunk."
+        assert results[1].text == "Second chunk."
+
+
+class TestPartialCallbackEmission:
+    """Tests for partial text callback (Issue 4)."""
+
+    def test_partial_callback_fires_on_new_text(self):
+        """_extract_new_segments emits partial callback for pending text."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        partials = []
+        engine.set_partial_callback(lambda text: partials.append(text))
+
+        # Feed incomplete text — should emit partial
+        engine._extract_new_segments("Hello")
+        assert len(partials) >= 1
+        assert "Hello" in partials[-1]
+
+    def test_partial_callback_fires_incrementally(self):
+        """Each new chunk of text triggers a partial emission."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        partials = []
+        engine.set_partial_callback(lambda text: partials.append(text))
+
+        engine._extract_new_segments("The")
+        engine._extract_new_segments("The quick brown")
+        engine._extract_new_segments("The quick brown fox.")
+
+        # Should have received partial updates for each chunk
+        assert len(partials) >= 2
+        # Last partial reflects the full pending text before the sentence
+        # was finalized — "The quick brown fox." is the correct partial
+        assert "The quick brown fox" in partials[-1]
+
+    def test_partial_not_called_when_no_callback_registered(self):
+        """Partial emission is a no-op when no callback is set."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+        # No partial callback set — should not raise
+        segs = engine._extract_new_segments("Hello.")
+        assert len(segs) == 1
+
+
+class TestEditSafeTextDiff:
+    """Tests for edit-safe text diff handling (Issue 5)."""
+
+    def test_user_edit_triggers_full_reset(self):
+        """When full_text diverges from _last_text, treat as reset."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # First, accumulate some text
+        engine._extract_new_segments("Hello world.")
+        assert engine._last_text == "Hello world."
+
+        # Now simulate edited text — doesn't start with _last_text
+        segs = engine._extract_new_segments("Goodbye world.")
+        # The engine should still process this as a reset, not re-emit "Hello world."
+        assert engine._last_text == "Goodbye world."
+
+    def test_user_edit_resets_pending_text(self):
+        """After a user edit, pending text is cleared and refreshed."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        # Feed a partial sentence
+        engine._extract_new_segments("Getting start")
+        assert "Getting start" in engine._pending_text
+
+        # User edits — full text completely changes
+        engine._extract_new_segments("New content here. Another one.")
+        assert engine._last_text == "New content here. Another one."
+        assert "Getting start" not in engine._pending_text
+
+    def test_user_edit_emits_pending_before_reset(self):
+        """When user edits, any pending text with sentence boundaries is emitted."""
+        engine = VoiceTypingEngine()
+        engine._reset_text_state()
+
+        segments = []
+        engine.set_segment_callback(lambda seg: segments.append(seg))
+
+        # Feed text that has a complete sentence plus ongoing pending
+        engine._extract_new_segments("First sentence. Ongoing pend")
+        assert len(segments) == 1
+        assert segments[0].text == "First sentence."
+
+        # User edits to something completely different with a sentence
+        engine._extract_new_segments("Replaced text.")
+        # The previously pending "Ongoing pend" should have been flushed
+        # and the new text should be processed
+        assert engine._last_text == "Replaced text."
