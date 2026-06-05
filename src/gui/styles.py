@@ -53,7 +53,11 @@ def get_main_stylesheet(is_dark: bool = True) -> str:
         color: {t["text_primary"]};
     }}
 
-    QWidget {{
+    /* Only apply font to text-capable widgets */
+    QMainWindow, QDialog, QLabel, QPushButton, QLineEdit,
+    QTextEdit, QPlainTextEdit, QComboBox, QCheckBox, QRadioButton,
+    QGroupBox, QTabBar::tab, QHeaderView::section,
+    QMenu, QMenuBar, QToolTip, QStatusBar {{
         font-family: "{FONT_FAMILY}";
         font-size: 14px;
     }}
