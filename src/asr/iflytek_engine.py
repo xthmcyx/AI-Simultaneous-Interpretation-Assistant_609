@@ -33,6 +33,7 @@ IAT_PATH = "/v2/iat"
 FRAME_SIZE_SAMPLES = 640       # 40ms at 16kHz
 FRAME_SIZE_BYTES = 1280        # 640 samples × 2 bytes (int16)
 SAMPLE_RATE = 16000
+MAX_BUFFER_BYTES = 30 * SAMPLE_RATE * 2  # 30s of int16 audio = 960 KB
 SESSION_MAX_SECONDS = 280      # Reconnect 20s before the 5-min server limit
 RECONNECT_MAX_DELAY = 30.0     # Max exponential backoff (seconds)
 RECONNECT_MAX_RETRIES = 5      # Max consecutive reconnect attempts
@@ -142,6 +143,9 @@ class IFlytekRTASREngine(ASREngine):
         self._reconnect_attempts: int = 0
         self._reconnect_lock = threading.Lock()
 
+        # Connection state guard (protects _connected reads/writes across threads)
+        self._connect_lock = threading.Lock()
+
         # Signal used to indicate the first connection is ready (or failed)
         self._connect_ready: Optional[threading.Event] = None
 
@@ -169,6 +173,7 @@ class IFlytekRTASREngine(ASREngine):
         self._running = True
         self._stop_requested = False
         self._first_frame_in_session = True
+        self._set_connected(False)
         self._reconnect_attempts = 0
         with self._results_lock:
             self._results.clear()
@@ -191,7 +196,7 @@ class IFlytekRTASREngine(ASREngine):
         # Block until connected (or failed) with a timeout
         if not start_event.wait(timeout=10.0):
             logger.warning("WebSocket connect timed out after 10s")
-        if not self._connected:
+        if not self._is_connected_safe():
             logger.warning("WebSocket not connected after start() — audio will be buffered")
 
         logger.info("iFlytek IAT engine started")
@@ -216,7 +221,7 @@ class IFlytekRTASREngine(ASREngine):
                 pass
             self._ws = None
 
-        self._connected = False
+        self._set_connected(False)
 
         if self._ws_thread and self._ws_thread.is_alive():
             self._ws_thread.join(timeout=3.0)
@@ -259,9 +264,16 @@ class IFlytekRTASREngine(ASREngine):
         with self._audio_lock:
             self._audio_buffer.append(int16_data.tobytes())
 
-        # Send buffered audio frames if connected
-        if self._connected and self._ws:
+            # Enforce max buffer — discard oldest chunks on overflow
+            total = sum(len(b) for b in self._audio_buffer)
+            while total > MAX_BUFFER_BYTES and self._audio_buffer:
+                dropped = self._audio_buffer.popleft()
+                total -= len(dropped)
+
+        # Send buffered audio frames if connected and flush if needed
+        if self._is_connected_safe() and self._ws:
             self._flush_audio_buffer()
+            self._check_session_expiry()
 
     # ── Result collection (called from ASR feeder thread) ──────────
 
@@ -279,6 +291,16 @@ class IFlytekRTASREngine(ASREngine):
             return segments
 
     # ── WebSocket connection ───────────────────────────────────────
+
+    def _is_connected_safe(self) -> bool:
+        """Thread-safe check of connection status."""
+        with self._connect_lock:
+            return self._connected
+
+    def _set_connected(self, value: bool):
+        """Thread-safe setter for connection status."""
+        with self._connect_lock:
+            self._connected = value
 
     def _connect(self, start_event: threading.Event):
         """Establish a WebSocket connection to iFlytek IAT.
@@ -315,7 +337,7 @@ class IFlytekRTASREngine(ASREngine):
     def _on_open(self, ws):
         """WebSocket opened — ready to stream audio."""
         logger.info("iFlytek IAT WebSocket connected")
-        self._connected = True
+        self._set_connected(True)
         self._session_start = time.perf_counter()
         self._first_frame_in_session = True
 
@@ -437,6 +459,7 @@ class IFlytekRTASREngine(ASREngine):
     def _on_ws_error(self, ws, error):
         """Handle WebSocket transport errors."""
         logger.error("iFlytek WebSocket error: %s", error)
+        self._set_connected(False)
         if self._on_error:
             self._on_error(f"WebSocket error: {error}")
 
@@ -446,13 +469,16 @@ class IFlytekRTASREngine(ASREngine):
             "iFlytek IAT WebSocket closed (code=%s, msg=%s)",
             close_status_code, close_msg,
         )
-        self._connected = False
+        self._set_connected(False)
         self._first_frame_in_session = True
 
-        if self._running and not self._stop_requested:
-            self._attempt_reconnect()
-        elif self._stop_requested:
+        # Guard: only reconnect if not deliberately stopped
+        if self._stop_requested:
             logger.info("iFlytek IAT WebSocket closed by request — not reconnecting")
+            return
+
+        if self._running:
+            self._attempt_reconnect()
 
     def _attempt_reconnect(self):
         """Attempt reconnection with exponential backoff."""
@@ -515,7 +541,7 @@ class IFlytekRTASREngine(ASREngine):
 
         Returns number of frames sent.
         """
-        if not self._ws or not self._connected:
+        if not self._ws or not self._is_connected_safe():
             return 0
 
         frames_sent = 0
@@ -567,14 +593,14 @@ class IFlytekRTASREngine(ASREngine):
                 frames_sent += 1
             except Exception as e:
                 logger.error("WebSocket send failed: %s", e)
-                self._connected = False
+                self._set_connected(False)
                 return frames_sent
 
         return frames_sent
 
     def _send_last_frame(self):
         """Send the end-of-session frame (status=2)."""
-        if not self._ws or not self._connected:
+        if not self._ws or not self._is_connected_safe():
             return
 
         silence = base64.b64encode(b"\x00" * FRAME_SIZE_BYTES).decode("utf-8")
@@ -599,7 +625,7 @@ class IFlytekRTASREngine(ASREngine):
 
         Called periodically. Returns True if a reconnect was initiated.
         """
-        if not self._connected:
+        if not self._is_connected_safe():
             return False
 
         elapsed = time.perf_counter() - self._session_start
@@ -617,7 +643,7 @@ class IFlytekRTASREngine(ASREngine):
                 except Exception:
                     pass
                 self._ws = None
-            self._connected = False
+            self._set_connected(False)
             self._attempt_reconnect()
             return True
         return False
@@ -633,7 +659,7 @@ class IFlytekRTASREngine(ASREngine):
 
     @property
     def is_connected(self) -> bool:
-        return self._connected
+        return self._is_connected_safe()
 
     @property
     def current_partial(self) -> str:
