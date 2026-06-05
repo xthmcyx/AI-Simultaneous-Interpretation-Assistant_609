@@ -150,6 +150,18 @@ class DeviceManager:
         inputs = self.find_input_devices()
         return inputs[0] if inputs else None
 
+    def get_default_output_device(self) -> Optional[AudioDevice]:
+        """Get the default output device."""
+        try:
+            info = self.pyaudio.get_default_output_device_info()
+            for d in self._devices:
+                if d.index == info.get("index"):
+                    return d
+        except Exception:
+            pass
+        outputs = self.find_output_devices()
+        return outputs[0] if outputs else None
+
     def cleanup(self):
         """Release PyAudio resources."""
         if self._pyaudio:

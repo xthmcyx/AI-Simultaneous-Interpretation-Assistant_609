@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 
 from ..pipeline.orchestrator import PipelineState
 from ..audio.capture import AudioSource
+from ..audio.device_manager import device_manager, AudioDevice
 from .status_indicator import StatusIndicator
 
 
@@ -47,6 +48,8 @@ class ControlPanel(QWidget):
     tts_toggled = pyqtSignal(bool)
     correction_toggled = pyqtSignal(bool)
     source_changed = pyqtSignal(object)  # AudioSource
+    input_device_changed = pyqtSignal(int)   # device index
+    output_device_changed = pyqtSignal(int)  # device index
     quit_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -71,6 +74,35 @@ class ControlPanel(QWidget):
         source_layout.addWidget(QLabel("声源:"))
         source_layout.addWidget(self.source_combo, 1)
         layout.addWidget(source_group)
+
+        # ── Audio Device Selection ─────────────────────────
+        device_group = QGroupBox("音频设备 Audio Device")
+        device_layout = QVBoxLayout(device_group)
+        device_layout.setSpacing(4)
+
+        # Mic combo
+        mic_row = QHBoxLayout()
+        mic_row.addWidget(QLabel("🎤 麦克风:"))
+        self.mic_combo = QComboBox()
+        self.mic_combo.setMinimumWidth(160)
+        mic_row.addWidget(self.mic_combo, 1)
+        device_layout.addLayout(mic_row)
+
+        # Speaker combo
+        spk_row = QHBoxLayout()
+        spk_row.addWidget(QLabel("🔊 扬声器:"))
+        self.speaker_combo = QComboBox()
+        self.speaker_combo.setMinimumWidth(160)
+        spk_row.addWidget(self.speaker_combo, 1)
+        device_layout.addLayout(spk_row)
+
+        # Refresh button
+        refresh_btn = QPushButton("🔄 刷新设备 Refresh")
+        refresh_btn.setObjectName("secondary")
+        refresh_btn.clicked.connect(self.refresh_devices)
+        device_layout.addWidget(refresh_btn)
+
+        layout.addWidget(device_group)
 
         # ── Main Controls ────────────────────────────────
         controls_layout = QHBoxLayout()
@@ -220,3 +252,72 @@ class ControlPanel(QWidget):
     def _on_source_changed(self):
         source = self.source_combo.currentData()
         self.source_changed.emit(source)
+
+    # ── Device management ────────────────────────────────────
+
+    def refresh_devices(self):
+        """Re-scan audio devices and repopulate the combo boxes."""
+        # Remember current selections
+        prev_mic_idx = self.mic_combo.currentData()
+        prev_spk_idx = self.speaker_combo.currentData()
+
+        device_manager.refresh()
+
+        # Mic combo
+        self.mic_combo.blockSignals(True)
+        self.mic_combo.clear()
+        inputs = device_manager.find_input_devices()
+        default_input = device_manager.get_default_input_device()
+        default_input_idx = default_input.index if default_input else -1
+
+        for dev in inputs:
+            label = dev.display_name
+            if dev.index == default_input_idx:
+                label += " ★"  # star for system default
+            self.mic_combo.addItem(label, dev.index)
+
+        # Try to restore previous, else pick system default, else first
+        target_mic = prev_mic_idx
+        if target_mic is None or self.mic_combo.findData(target_mic) == -1:
+            target_mic = default_input_idx if default_input_idx >= 0 else (
+                inputs[0].index if inputs else None
+            )
+        if target_mic is not None:
+            idx = self.mic_combo.findData(target_mic)
+            if idx >= 0:
+                self.mic_combo.setCurrentIndex(idx)
+        self.mic_combo.blockSignals(False)
+
+        # Speaker combo
+        self.speaker_combo.blockSignals(True)
+        self.speaker_combo.clear()
+        outputs = device_manager.find_output_devices()
+        default_output = device_manager.get_default_output_device()
+        default_output_idx = default_output.index if default_output else -1
+
+        for dev in outputs:
+            label = dev.display_name
+            if dev.index == default_output_idx:
+                label += " ★"
+            self.speaker_combo.addItem(label, dev.index)
+
+        target_spk = prev_spk_idx
+        if target_spk is None or self.speaker_combo.findData(target_spk) == -1:
+            target_spk = default_output_idx if default_output_idx >= 0 else (
+                outputs[0].index if outputs else None
+            )
+        if target_spk is not None:
+            idx = self.speaker_combo.findData(target_spk)
+            if idx >= 0:
+                self.speaker_combo.setCurrentIndex(idx)
+        self.speaker_combo.blockSignals(False)
+
+    def selected_input_device(self) -> int | None:
+        """Return the currently selected input device index, or None."""
+        data = self.mic_combo.currentData()
+        return int(data) if data is not None else None
+
+    def selected_output_device(self) -> int | None:
+        """Return the currently selected output device index, or None."""
+        data = self.speaker_combo.currentData()
+        return int(data) if data is not None else None
