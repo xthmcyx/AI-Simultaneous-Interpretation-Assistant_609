@@ -1,8 +1,10 @@
 """Tests for self-correction module."""
 
 import pytest
+from unittest.mock import MagicMock
 
 from src.correction.segment_store import Segment, SegmentStore
+from src.correction.corrector import ContextCorrector
 from src.correction.merger import CorrectionMerger
 
 
@@ -113,3 +115,166 @@ class TestCorrectionMerger:
 
         seg1_corrections = correction_merger.get_segment_corrections(1)
         assert len(seg1_corrections) == 2
+
+
+class TestContextCorrector:
+    """Tests for ContextCorrector — LLM-based correction engine."""
+
+    # ── helpers ────────────────────────────────────────────────
+
+    def _make_corrector(self, segment_store, **kwargs):
+        """Build a ContextCorrector with defaults and apply kwargs."""
+        defaults = dict(
+            segment_store=segment_store,
+            check_interval=3,
+            context_window=8,
+        )
+        defaults.update(kwargs)
+        return ContextCorrector(**defaults)
+
+    def _add_segments(self, store, count: int):
+        """Add *count* segments to the store with auto-ids."""
+        from src.correction.segment_store import Segment
+        for i in range(count):
+            store.add(Segment(
+                id=i + 1, beg_ts=float(i), end_ts=float(i + 1),
+                en_text=f"text {i}", zh_text=f"文本 {i}",
+            ))
+
+    # ── _format_segments ───────────────────────────────────────
+
+    def test_format_segments(self, sample_segments):
+        c = self._make_corrector(MagicMock())
+        output = c._format_segments(sample_segments)
+        assert "[1] EN: Hello everyone" in output
+        assert "[1] ZH: 大家好" in output
+        assert "[1] Time: 0.0s-2.0s" in output
+        assert "[2] EN: Welcome to the conference" in output
+        assert "[3] EN: Today we will discuss AI" in output
+
+    def test_format_segments_with_corrected_fields(self):
+        seg = Segment(id=1, beg_ts=0.0, end_ts=2.0, en_text="test", zh_text="测试")
+        seg.corrected_fields = {"en_text"}
+        c = self._make_corrector(MagicMock())
+        output = c._format_segments([seg])
+        assert "Already corrected" in output
+        assert "en_text" in output
+
+    # ── _parse_corrections ─────────────────────────────────────
+
+    def test_parse_valid_json_array(self):
+        c = self._make_corrector(MagicMock())
+        result = c._parse_corrections(
+            '[{"segment_id": 1, "field": "en_text", "new_text": "hello"}]'
+        )
+        assert len(result) == 1
+        assert result[0]["segment_id"] == 1
+
+    def test_parse_markdown_fenced_json(self):
+        c = self._make_corrector(MagicMock())
+        result = c._parse_corrections(
+            '```json\n[{"segment_id": 2, "field": "zh_text", "new_text": "你好"}]\n```'
+        )
+        assert len(result) == 1
+        assert result[0]["segment_id"] == 2
+
+    def test_parse_plain_fence_json(self):
+        c = self._make_corrector(MagicMock())
+        result = c._parse_corrections(
+            '```\n[{"segment_id": 3, "field": "en_text", "new_text": "fixed"}]\n```'
+        )
+        assert len(result) == 1
+        assert result[0]["segment_id"] == 3
+
+    def test_parse_invalid_json_returns_empty(self):
+        c = self._make_corrector(MagicMock())
+        assert c._parse_corrections("not valid json") == []
+
+    def test_parse_non_list_json_returns_empty(self):
+        c = self._make_corrector(MagicMock())
+        assert c._parse_corrections('{"key": "value"}') == []
+
+    def test_parse_empty_string_returns_empty(self):
+        c = self._make_corrector(MagicMock())
+        assert c._parse_corrections("") == []
+
+    # ── should_check ───────────────────────────────────────────
+
+    def test_should_check_false_when_not_running(self, segment_store):
+        c = self._make_corrector(segment_store)
+        assert c.should_check() is False
+
+    def test_should_check_false_when_store_empty(self, segment_store):
+        c = self._make_corrector(segment_store)
+        c._running = True
+        assert c.should_check() is False  # < 2 segments
+
+    def test_should_check_false_below_interval(self, segment_store):
+        c = self._make_corrector(segment_store, check_interval=5)
+        c._running = True
+        self._add_segments(segment_store, 3)  # 3 < 5
+        assert c.should_check() is False
+
+    def test_should_check_true_when_conditions_met(self, segment_store):
+        c = self._make_corrector(segment_store, check_interval=3)
+        c._running = True
+        self._add_segments(segment_store, 5)  # 5 ≥ 3 and ≥ 2
+        assert c.should_check() is True
+
+    # ── _apply_corrections ─────────────────────────────────────
+
+    def test_apply_valid_correction(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 3)
+
+        # Spy on callbacks
+        calls = []
+        c.set_correction_callback(lambda sid, f, old, new: calls.append((sid, f, old, new)))
+
+        corrections = [
+            {"segment_id": 1, "field": "en_text", "old_text": "text 0", "new_text": "corrected"}
+        ]
+        c._apply_corrections(corrections)
+        assert segment_store.get(1).en_text == "corrected"
+        assert len(calls) == 1
+        assert calls[0] == (1, "en_text", "text 0", "corrected")
+
+    def test_apply_correction_skips_last_segment(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 4)  # last_id = 4
+
+        c._apply_corrections([
+            {"segment_id": 4, "field": "en_text", "old_text": "text 3", "new_text": "fixed"}
+        ])
+        # Most recent segment (id == last_id) MUST NOT be corrected
+        assert segment_store.get(4).en_text == "text 3"
+
+    def test_apply_skips_missing_segment_id(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 3)
+        c._apply_corrections([
+            {"segment_id": None, "field": "en_text", "new_text": "changed"},
+        ])
+        assert segment_store.get(1).en_text == "text 0"
+
+    def test_apply_skips_empty_field(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 3)
+        c._apply_corrections([
+            {"segment_id": 1, "field": "", "new_text": "changed"},
+        ])
+        assert segment_store.get(1).en_text == "text 0"
+
+    def test_apply_skips_empty_new_text(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 3)
+        c._apply_corrections([
+            {"segment_id": 1, "field": "en_text", "new_text": ""},
+        ])
+        assert segment_store.get(1).en_text == "text 0"
+
+    def test_apply_empty_list(self, segment_store):
+        c = self._make_corrector(segment_store)
+        self._add_segments(segment_store, 3)
+        # Should not raise
+        c._apply_corrections([])

@@ -108,17 +108,26 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self):
         """Register global keyboard shortcuts."""
         # Toggle overlay
-        toggle_overlay = QShortcut(QKeySequence("Ctrl+Shift+H"), self)
+        toggle_overlay = QShortcut(
+            QKeySequence(config.get("gui.hotkeys.toggle_overlay", "Ctrl+Shift+H")),
+            self,
+        )
         toggle_overlay.activated.connect(self._toggle_overlay)
 
         # Toggle TTS
-        toggle_tts = QShortcut(QKeySequence("Ctrl+Shift+T"), self)
+        toggle_tts = QShortcut(
+            QKeySequence(config.get("gui.hotkeys.toggle_tts", "Ctrl+Shift+T")),
+            self,
+        )
         toggle_tts.activated.connect(
             lambda: self._on_tts_toggle(not self.control_panel.tts_btn.isChecked())
         )
 
         # Pause/Resume
-        pause_resume = QShortcut(QKeySequence("Ctrl+Shift+P"), self)
+        pause_resume = QShortcut(
+            QKeySequence(config.get("gui.hotkeys.pause_resume", "Ctrl+Shift+P")),
+            self,
+        )
         pause_resume.activated.connect(self._on_pause)
 
     def _setup_tray(self):
@@ -282,15 +291,6 @@ class MainWindow(QMainWindow):
         if self._overlay and self._overlay.isVisible():
             self._overlay.set_texts(segment.en_text, segment.zh_text)
 
-    def _on_partial_en(self, text: str):
-        """Handle partial English text."""
-        if self._overlay and self._overlay.isVisible():
-            self._overlay.set_partial_en(text)
-
-    def _on_partial_zh(self, text: str):
-        """Handle partial Chinese text."""
-        if self._overlay and self._overlay.isVisible():
-            self._overlay.set_partial_zh(text)
 
     def _on_correction(self, event: CorrectionEvent):
         """Handle a correction event."""

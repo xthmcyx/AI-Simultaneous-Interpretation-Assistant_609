@@ -17,6 +17,7 @@ from typing import Optional, Callable
 import numpy as np
 
 from .engine import ASRSegment
+from .ssl_workaround import apply_ssl_workaround
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ class StreamingASRProcessor:
             error_msg = str(e)
             if "CERTIFICATE" in error_msg or "SSL" in error_msg or "ConnectError" in error_msg:
                 logger.warning("SSL error, retrying with verification disabled...")
-                self._apply_ssl_workaround()
+                apply_ssl_workaround()
                 self._model = WhisperModel(
                     self.model_size,
                     device=self.device,
@@ -348,28 +349,6 @@ class StreamingASRProcessor:
         except Exception as e:
             logger.debug("VAD error: %s", e)
             return None
-
-    # ── SSL workaround ─────────────────────────────────────────────
-
-    @staticmethod
-    def _apply_ssl_workaround():
-        import os, ssl
-        ssl._create_default_https_context = ssl._create_unverified_context
-        os.environ.setdefault("HF_HUB_DISABLE_SSL_VERIFY", "1")
-        try:
-            import httpx
-            _orig = httpx.Client.__init__
-            def _patched(self, *a, **kw):
-                kw.setdefault("verify", False)
-                _orig(self, *a, **kw)
-            httpx.Client.__init__ = _patched
-        except ImportError:
-            pass
-        try:
-            import urllib3
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        except Exception:
-            pass
 
     # ── Properties ─────────────────────────────────────────────────
 
