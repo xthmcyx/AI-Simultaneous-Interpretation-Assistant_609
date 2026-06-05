@@ -9,6 +9,9 @@ pyaudiowpatch>=0.2.0; sys_platform == "win32"
 # ASR — iFlytek RTASR WebSocket
 websocket-client>=1.8.0
 
+# ASR — Windows SAPI (optional, for offline speech recognition)
+pywin32>=306; sys_platform == "win32"
+
 # Translation APIs
 openai>=1.3.0
 anthropic>=0.7.0
