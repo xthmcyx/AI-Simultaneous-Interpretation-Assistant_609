@@ -229,8 +229,18 @@ logs/
 *.mp3
 *.wav
 
-# User config overrides
+# User config overrides (contains API keys!)
 config/user_config.yaml
+*.ai_sia_config*
+.ai_sia_config*.yaml
+config/*.bak
+config/*_local.yaml
+
+# Credential / secrets files
+*secret*
+*credential*
+*.key
+!requirements.txt
 
 # IDE
 .idea/

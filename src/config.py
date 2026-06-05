@@ -63,7 +63,6 @@ class Config:
             "ZHIPU_BASE_URL": "api.zhipu.base_url",
             "IFLYTEK_APP_ID": "asr.iflytek.app_id",
             "IFLYTEK_API_KEY": "asr.iflytek.api_key",
-            "IFLYTEK_API_SECRET": "asr.iflytek.api_secret",
             "ASR_ENGINE": "asr.engine",
             "ASR_LANGUAGE": "asr.language",
             "AUDIO_SOURCE": "audio.default_source",
@@ -140,10 +139,6 @@ class Config:
     @property
     def iflytek_api_key(self) -> str:
         return self.get("asr.iflytek.api_key", "")
-
-    @property
-    def iflytek_api_secret(self) -> str:
-        return self.get("asr.iflytek.api_secret", "")
 
     @property
     def iflytek_ws_url(self) -> str:

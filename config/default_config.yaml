@@ -14,13 +14,12 @@ asr:
   iflytek:
     app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
     api_key: ""                 # iFlytek API Key
-    api_secret: ""              # iFlytek API Secret
     ws_url: "wss://rtasr.xfyun.cn/v1/ws"  # WebSocket endpoint
 
 # Translation settings
 translation:
-  engine: openai  # openai or anthropic
-  model: gpt-4o-mini
+  engine: deepseek  # openai or anthropic or deepseek or zhipu
+  model: deepseek-chat
   source_lang: en
   target_lang: zh
   streaming: true

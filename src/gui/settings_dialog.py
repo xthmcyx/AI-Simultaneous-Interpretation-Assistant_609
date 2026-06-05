@@ -209,10 +209,6 @@ class SettingsDialog(QDialog):
         self.iflytek_api_key_input = QLineEdit()
         self.iflytek_api_key_input.setPlaceholderText("Your API Key")
         ilf.addRow(_form_label("API Key:"), self.iflytek_api_key_input)
-        self.iflytek_api_secret_input = QLineEdit()
-        self.iflytek_api_secret_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.iflytek_api_secret_input.setPlaceholderText("Your API Secret")
-        ilf.addRow(_form_label("API Secret:"), self.iflytek_api_secret_input)
         ig.setLayout(ilf)
         layout.addWidget(ig)
 
@@ -297,7 +293,6 @@ class SettingsDialog(QDialog):
 
         self.iflytek_app_id_input.setText(config.iflytek_app_id)
         self.iflytek_api_key_input.setText(config.iflytek_api_key)
-        self.iflytek_api_secret_input.setText(config.iflytek_api_secret)
 
         self.translation_engine_combo.setCurrentText(config.translation_provider)
         self.model_combo.setCurrentText(config.translation_model)
@@ -338,7 +333,6 @@ class SettingsDialog(QDialog):
                 "iflytek": {
                     "app_id": self.iflytek_app_id_input.text(),
                     "api_key": self.iflytek_api_key_input.text(),
-                    "api_secret": self.iflytek_api_secret_input.text(),
                 },
             },
             "tts": {

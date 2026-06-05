@@ -5,7 +5,7 @@ recognition service. Uses WebSocket for real-time audio streaming and
 receives recognition results asynchronously.
 
 Requires: websocket-client>=1.8.0
-Credentials: App ID, API Key, API Secret from https://console.xfyun.cn/
+Credentials: App ID, API Key from https://console.xfyun.cn/
 """
 
 import base64
@@ -16,7 +16,7 @@ import logging
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional, Callable
 from urllib.parse import urlencode
 
@@ -38,39 +38,33 @@ RECONNECT_MAX_RETRIES = 5      # Max consecutive reconnect attempts
 
 # ── Auth helper ───────────────────────────────────────────────────────
 
-def _generate_auth_params(host: str, api_key: str, api_secret: str) -> dict:
-    """Generate HMAC-SHA256 authentication parameters for the WebSocket URL.
+def _generate_auth_params(app_id: str, api_key: str) -> dict:
+    """Generate authentication parameters for the WebSocket URL.
 
-    Uses the standard iFlytek signature scheme:
-      signature_origin = "host: {host}\\ndate: {date}\\nGET {path} HTTP/1.1"
-      signature = base64(HMAC-SHA256(api_secret, signature_origin))
-      authorization = base64(api_key + algorithm + headers + signature)
+    Uses the standard iFlytek RTASR signature scheme:
+      baseString = appid + ts (ts = current Unix timestamp in seconds)
+      signa = Base64(HmacSHA1(MD5(baseString), apiKey))
 
-    Returns a dict of query parameters ready for urlencode.
+    Returns a dict of query parameters {appid, ts, signa}.
     """
-    now = datetime.now(timezone.utc)
-    date = now.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    ts = str(int(time.time()))
+    base_string = app_id + ts
 
-    signature_origin = f"host: {host}\ndate: {date}\nGET /v1/ws HTTP/1.1"
-    signature_sha = hmac.new(
-        api_secret.encode("utf-8"),
-        signature_origin.encode("utf-8"),
-        hashlib.sha256,
+    # Step 1: MD5(appid + ts)
+    md5_hash = hashlib.md5(base_string.encode("utf-8")).hexdigest()
+
+    # Step 2: HmacSHA1(MD5_result, apiKey) → Base64
+    hmac_sha1 = hmac.new(
+        api_key.encode("utf-8"),
+        md5_hash.encode("utf-8"),
+        hashlib.sha1,
     ).digest()
-    signature = base64.b64encode(signature_sha).decode("utf-8")
-
-    auth_origin = (
-        f'api_key="{api_key}", '
-        f'algorithm="hmac-sha256", '
-        f'headers="host date request-line", '
-        f'signature="{signature}"'
-    )
-    authorization = base64.b64encode(auth_origin.encode("utf-8")).decode("utf-8")
+    signa = base64.b64encode(hmac_sha1).decode("utf-8")
 
     return {
-        "authorization": authorization,
-        "date": date,
-        "host": host,
+        "appid": app_id,
+        "ts": ts,
+        "signa": signa,
     }
 
 
@@ -97,14 +91,13 @@ class IFlytekRTASREngine(ASREngine):
         self,
         app_id: str = "",
         api_key: str = "",
-        api_secret: str = "",
+        api_secret: str = "",  # kept for backward compat, unused in new auth
         language: str = "en_us",
         ws_url: str = DEFAULT_WS_URL,
     ):
         super().__init__()
         self._app_id = app_id
         self._api_key = api_key
-        self._api_secret = api_secret
         self._language = language
         self._ws_url = ws_url
 
@@ -268,16 +261,11 @@ class IFlytekRTASREngine(ASREngine):
 
         try:
             # Build auth URL
-            from urllib.parse import urlparse
-            parsed = urlparse(self._ws_url)
-            host = parsed.hostname or "rtasr.xfyun.cn"
-
-            auth_params = _generate_auth_params(host, self._api_key, self._api_secret)
+            auth_params = _generate_auth_params(self._app_id, self._api_key)
             params = {
                 **auth_params,
-                "appid": self._app_id,
                 "lang": self._language,
-                # ptt=1 enables punctuation, rlang=zh_cn for source language
+                # ptt=1 enables punctuation
             }
             ws_url = self._ws_url + "?" + urlencode(params)
 
@@ -417,16 +405,12 @@ class IFlytekRTASREngine(ASREngine):
     def _connect_inline(self):
         """Establish a new WebSocket connection (called from _on_close context)."""
         import websocket
-        from urllib.parse import urlparse, urlencode
+        from urllib.parse import urlencode
 
         try:
-            parsed = urlparse(self._ws_url)
-            host = parsed.hostname or "rtasr.xfyun.cn"
-
-            auth_params = _generate_auth_params(host, self._api_key, self._api_secret)
+            auth_params = _generate_auth_params(self._app_id, self._api_key)
             params = {
                 **auth_params,
-                "appid": self._app_id,
                 "lang": self._language,
             }
             ws_url = self._ws_url + "?" + urlencode(params)

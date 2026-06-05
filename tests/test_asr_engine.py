@@ -87,12 +87,10 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         assert not engine.is_running
         assert engine._app_id == "test_app"
         assert engine._api_key == "test_key"
-        assert engine._api_secret == "test_secret"
 
     def test_default_language(self):
         from src.asr.iflytek_engine import IFlytekRTASREngine
@@ -100,7 +98,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         assert engine._language == "en_us"
 
@@ -110,7 +107,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
             language="zh_cn",
         )
         assert engine._language == "zh_cn"
@@ -131,7 +127,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         # Should not raise — empty array is silently ignored
         engine.feed_audio(np.array([], dtype=np.float32))
@@ -142,7 +137,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         results = engine.collect_results()
         assert results == []
@@ -153,7 +147,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         received = []
         engine.set_segment_callback(lambda seg: received.append(seg))
@@ -168,7 +161,6 @@ class TestIFlytekRTASREngine:
         engine = IFlytekRTASREngine(
             app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
         received = []
         engine.set_partial_callback(lambda text: received.append(text))
@@ -192,7 +184,6 @@ class TestIFlytekRTASREngine:
             engine = IFlytekRTASREngine(
                 app_id="test_app",
                 api_key="test_key",
-                api_secret="test_secret",
             )
             engine.start()
             assert engine.is_running
@@ -200,17 +191,17 @@ class TestIFlytekRTASREngine:
             assert not engine.is_running
 
     def test_auth_signature_generation(self):
-        """Verify HMAC-SHA256 auth params are generated correctly."""
+        """Verify signa signature is generated with correct format."""
         from src.asr.iflytek_engine import _generate_auth_params
 
         params = _generate_auth_params(
-            host="rtasr.xfyun.cn",
+            app_id="test_app",
             api_key="test_key",
-            api_secret="test_secret",
         )
-        assert "authorization" in params
-        assert "date" in params
-        assert "host" in params
-        assert params["host"] == "rtasr.xfyun.cn"
-        # Authorization should be base64-encoded
-        assert len(params["authorization"]) > 0
+        assert "appid" in params
+        assert "ts" in params
+        assert "signa" in params
+        # signa should be base64-encoded
+        assert len(params["signa"]) > 0
+        # ts should be a numeric string (Unix timestamp)
+        assert params["ts"].isdigit()
