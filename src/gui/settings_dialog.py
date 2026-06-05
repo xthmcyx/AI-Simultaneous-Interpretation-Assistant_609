@@ -255,6 +255,14 @@ class SettingsDialog(QDialog):
         tab = QWidget()
         layout = QFormLayout(tab)
 
+        self.asr_engine_combo = QComboBox()
+        self.asr_engine_combo.addItems(["iflytek", "sapi"])
+        self.asr_engine_combo.setToolTip(
+            "iflytek: cloud ASR (high accuracy, needs credentials)\n"
+            "sapi: Windows built-in dictation (offline, lower accuracy)"
+        )
+        layout.addRow(_form_label("ASR Engine:"), self.asr_engine_combo)
+
         self.asr_language_combo = QComboBox()
         self.asr_language_combo.addItems([
             "en_us", "zh_cn",
@@ -303,6 +311,11 @@ class SettingsDialog(QDialog):
         self.model_combo.setCurrentText(config.translation_model)
         self.asr_language_combo.setCurrentText(config.asr_language)
 
+        # ASR engine selector
+        idx = self.asr_engine_combo.findText(config.asr_engine)
+        if idx >= 0:
+            self.asr_engine_combo.setCurrentIndex(idx)
+
         tts_enabled = str(config.get("tts.enabled", "false")).lower() == "true"
         self.tts_enabled_checkbox.setChecked(tts_enabled)
         self.tts_voice_combo.setCurrentText(config.tts_voice)
@@ -333,7 +346,7 @@ class SettingsDialog(QDialog):
                 "temperature": float(self.temperature_combo.currentText()),
             },
             "asr": {
-                "engine": "iflytek",
+                "engine": self.asr_engine_combo.currentText(),
                 "language": self.asr_language_combo.currentText(),
                 "iflytek": {
                     "app_id": self.iflytek_app_id_input.text(),
