@@ -20,6 +20,77 @@ import argparse
 from pathlib import Path
 
 
+def _ensure_ssl_cert_file():
+    """Create a combined CA bundle (certifi + Windows system root certs).
+
+    Python on Windows ships without a system CA certificate bundle (unlike
+    macOS where the OS-level keychain is used). Additionally, tools like
+    SteamTools / Watt Toolkit install MITM proxy CAs into the Windows
+    certificate store that certifi does not include. Without a merged
+    bundle, any HTTPS request — including huggingface_hub downloading
+    the Whisper model — fails with SSL: CERTIFICATE_VERIFY_FAILED.
+    """
+    if os.environ.get("SSL_CERT_FILE"):
+        return
+    try:
+        import ssl
+
+        system_pem = None
+        if sys.platform == "win32":
+            import tempfile
+            try:
+                from cryptography import x509
+                from cryptography.hazmat.primitives import serialization
+
+                pem_entries: list[bytes] = []
+                for der, _enc, trust in ssl.enum_certificates("ROOT"):
+                    if trust and der:
+                        try:
+                            cert = x509.load_der_x509_certificate(der)
+                            pem_entries.append(
+                                cert.public_bytes(serialization.Encoding.PEM)
+                            )
+                        except Exception:
+                            pass
+
+                if pem_entries:
+                    fd, system_pem = tempfile.mkstemp(
+                        suffix=".pem", prefix="wincerts_"
+                    )
+                    os.close(fd)
+                    with open(system_pem, "wb") as f:
+                        for pem in pem_entries:
+                            f.write(pem)
+            except ImportError:
+                # cryptography not installed — skip Windows root CAs
+                pass
+            except Exception:
+                system_pem = None
+
+        import certifi
+
+        combined = certifi.where()
+        if system_pem and os.path.isfile(system_pem):
+            import tempfile
+            fd, combined = tempfile.mkstemp(
+                suffix=".pem", prefix="combined_certs_"
+            )
+            os.close(fd)
+            with open(certifi.where(), "rb") as src, open(combined, "wb") as dst:
+                dst.write(src.read())
+                dst.write(b"\n")
+                dst.write(open(system_pem, "rb").read())
+            try:
+                os.unlink(system_pem)
+            except Exception:
+                pass
+
+        if os.path.isfile(combined):
+            os.environ["SSL_CERT_FILE"] = combined
+    except ImportError:
+        pass
+
+
 def _ensure_qt_plugin_path():
     """Point Qt at PyQt6's bundled platform plugins if not already set.
 
@@ -76,7 +147,18 @@ def main():
     level_name = str(config.get("logging.level", "INFO")).upper()
     setup_logging(getattr(logging, level_name, logging.INFO))
 
+    # Pre-load ctranslate2 native DLLs BEFORE any Qt6 import to avoid
+    # segfault on Windows. When PyQt6/Qt6 DLLs load first, they alter the
+    # DLL search path in a way that causes ctranslate2's native libraries
+    # to crash. This doesn't affect macOS (.dylib uses different mechanism).
+    # Must run BEFORE _ensure_qt_plugin_path() because that imports PyQt6.
+    try:
+        import ctranslate2  # noqa: F401
+    except ImportError:
+        pass  # ctranslate2 only needed for Whisper engine
+
     _ensure_qt_plugin_path()
+    _ensure_ssl_cert_file()
 
     from PyQt6.QtWidgets import QApplication
     from src.gui.main_window import MainWindow

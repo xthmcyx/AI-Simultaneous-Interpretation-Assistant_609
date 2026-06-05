@@ -256,11 +256,12 @@ class SettingsDialog(QDialog):
         layout = QFormLayout(tab)
 
         self.asr_engine_combo = QComboBox()
-        self.asr_engine_combo.addItems(["iflytek", "sapi", "voice_typing"])
+        self.asr_engine_combo.addItems(["iflytek", "sapi", "voice_typing", "whisper"])
         self.asr_engine_combo.setToolTip(
             "iflytek: cloud ASR (high accuracy, needs credentials)\n"
             "sapi: Windows built-in dictation (offline, lower accuracy)\n"
-            "voice_typing: Windows Win+H voice typing (high accuracy, dialog-based)"
+            "voice_typing: Windows Win+H voice typing (high accuracy, dialog-based)\n"
+            "whisper: local offline Whisper ASR (no credentials, first run downloads model)"
         )
         layout.addRow(_form_label("ASR Engine:"), self.asr_engine_combo)
 

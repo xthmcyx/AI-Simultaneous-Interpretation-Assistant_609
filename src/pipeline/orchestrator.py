@@ -14,7 +14,8 @@ from enum import Enum
 from ..audio.capture import AudioCapture, AudioSource
 from ..asr.iflytek_engine import IFlytekRTASREngine
 from ..asr.sapi_engine import WindowsSAPIEngine
-from ..asr.voice_typing_engine import VoiceTypingEngine
+# voice_typing_engine imported lazily in _create_asr_engine() to avoid
+# PyQt6 DLLs being loaded before ctranslate2 (would segfault on Windows).
 from ..asr.engine import ASRSegment
 from ..translation.llm_engine import LLMTranslationEngine
 from ..translation.engine import TranslationResult
@@ -114,6 +115,7 @@ class PipelineOrchestrator:
             return WindowsSAPIEngine(language=config.asr_language)
 
         elif engine_type == "voice_typing":
+            from ..asr.voice_typing_engine import VoiceTypingEngine
             return VoiceTypingEngine(language=config.asr_language)
 
         elif engine_type == "whisper":

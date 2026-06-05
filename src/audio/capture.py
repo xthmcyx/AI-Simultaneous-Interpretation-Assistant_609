@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 # Audio format constants
 SAMPLE_RATE = 16000                 # ASR target rate (iFlytek / Whisper expect 16kHz)
-CHANNELS = 1
+INITIAL_CHANNELS = 1                # Preferred: single-channel capture
 CHUNK_SIZE = 1024                   # Samples per callback (~64ms at 16kHz)
 
 
@@ -32,7 +32,7 @@ class AudioSource(Enum):
     SYSTEM = "system"
 
 
-def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
+def _find_supported_rate(pyaudio_obj, device_index: int, target: int, channels: int = INITIAL_CHANNELS) -> int:
     """Find a sample rate actually supported by the device, closest to target.
 
     PyAudio raises if we ask for 16000 on a device that only does 44100/48000
@@ -47,7 +47,7 @@ def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
     try:
         ok = pyaudio_obj.is_format_supported(
             target, input_device=device_index,
-            input_channels=CHANNELS, input_format=FORMAT,
+            input_channels=channels, input_format=FORMAT,
         )
         if ok:
             return target
@@ -58,7 +58,7 @@ def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
         try:
             ok = pyaudio_obj.is_format_supported(
                 rate, input_device=device_index,
-                input_channels=CHANNELS, input_format=FORMAT,
+                input_channels=channels, input_format=FORMAT,
             )
             if ok:
                 logger.info("Device does not support %d Hz — capturing at %d Hz (will resample)", target, rate)
@@ -76,6 +76,18 @@ def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
         pass
     logger.warning("Could not determine supported rate — using %d (may fail)", target)
     return target
+
+
+def _get_host_name(pa, device_info: dict) -> str:
+    """Return the host API name for a device (e.g. 'Windows DirectSound')."""
+    host_api = device_info.get("hostApi", -1)
+    if host_api >= 0:
+        try:
+            host_info = pa.get_host_api_info_by_index(host_api)
+            return host_info.get("name", "unknown")
+        except Exception:
+            pass
+    return "unknown"
 
 
 def _resample_linear(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -127,6 +139,10 @@ class AudioCapture:
         self._thread: Optional[threading.Thread] = None
         self._device_index: Optional[int] = None
         self._on_error: Optional[Callable[[str], None]] = None
+
+        # Actual channel count used to open the stream (may differ from
+        # INITIAL_CHANNELS when the device only works with multi-channel input).
+        self._actual_channels: int = INITIAL_CHANNELS
 
         # Runtime stats for GUI monitoring (thread-safe enough for GUI reads)
         self.current_rms: float = 0.0
@@ -195,10 +211,17 @@ class AudioCapture:
     # ── Device selection ────────────────────────────────────────
 
     def _select_device(self, pa) -> Optional[int]:
-        """Select an input device, scanning all available devices."""
-        if self._device_index is not None:
-            self._diagnostic = f"Using device index {self._device_index}"
-            return self._device_index
+        """Select an input device, preferring DirectSound with native 16kHz.
+
+        On Windows, MME host often returns silence for multi-channel microphone
+        arrays (Intel Smart Sound Technology), and WASAPI usually forces 48000 Hz
+        (causing resampling overhead and ring-buffer overflow). DirectSound with
+        full channel count + downmix is the most reliable combination.
+
+        Sets self._actual_channels to the device's max input channels so
+        multi-channel arrays work natively.
+        """
+        specified_index = self._device_index
 
         # System audio
         if self.source == AudioSource.SYSTEM:
@@ -210,37 +233,104 @@ class AudioCapture:
             logger.warning("No loopback device — falling back to microphone")
             self.source = AudioSource.MICROPHONE
 
-        # Scan all devices with input channels
-        candidates = []
-        device_manager.refresh()  # ensure fresh list
-        for i in range(pa.get_device_count()):
+        device_manager.refresh()
+
+        # Get the default input device name as match anchor
+        default_name = ""
+        try:
+            default_info = pa.get_default_input_device_info()
+            default_name = (default_info.get("name") or "").lower()
+        except Exception:
+            pass
+
+        # If user explicitly chose a device, build its info and return it
+        if specified_index is not None:
             try:
-                info = pa.get_device_info_by_index(i)
-                if info.get("maxInputChannels", 0) >= 1:
-                    candidates.append((i, info))
+                info = pa.get_device_info_by_index(specified_index)
+                max_ch = info.get("maxInputChannels", 1)
+                name = info.get("name", str(specified_index))
+                self._diagnostic = f"Device: {name}"
+                self._actual_channels = max_ch
+                logger.info(
+                    "Using specified device [%d] %s (%d ch)",
+                    specified_index, name, max_ch,
+                )
+                return specified_index
             except Exception:
-                pass
+                logger.warning(
+                    "Specified device %d unavailable — auto-detecting",
+                    specified_index,
+                )
+                self._device_index = None
+
+        # Auto-detect: score candidates by rate match + host API
+        candidates = self._score_candidates(pa)
 
         if not candidates:
             self._diagnostic = "NO input devices found on this system"
             return None
 
-        # Prefer the system default
-        try:
-            default_info = pa.get_default_input_device_info()
-            default_idx = default_info.get("index")
-            if default_idx is not None:
-                for idx, info in candidates:
-                    if idx == default_idx:
-                        self._diagnostic = f"Default: {info.get('name', '?')}"
-                        return idx
-        except Exception:
-            pass
+        # Prefer candidate matching the system default device name
+        best = candidates[0]
+        if default_name:
+            sig = default_name[:25]
+            top_score = best[0]
+            for c in candidates:
+                if c[0] > top_score + 0.3:
+                    break
+                if sig in c[3].lower():
+                    best = c
+                    break
+            else:
+                for c in candidates:
+                    if sig in c[3].lower():
+                        best = c
+                        break
 
-        # Fallback: first available
-        idx, info = candidates[0]
-        self._diagnostic = f"First available: {info.get('name', '?')}"
+        idx, max_ch, name = best[1], best[2], best[3]
+        self._diagnostic = f"Device: {name}"
+        self._actual_channels = max_ch
         return idx
+
+    @staticmethod
+    def _score_candidates(pa) -> list[tuple[float, int, int, str]]:
+        """Build and score all input-capable devices.
+
+        Lower score = better. Factors:
+          - DirectSound and WASAPI preferred over MME/WDM-KS
+          - Default sample rate closer to SAMPLE_RATE (16000 Hz) preferred
+          - Multi-channel is a slight bonus (for array downmix)
+        """
+        candidates: list[tuple[float, int, int, str]] = []
+        for i in range(pa.get_device_count()):
+            try:
+                info = pa.get_device_info_by_index(i)
+            except Exception:
+                continue
+            max_ch = info.get("maxInputChannels", 0)
+            if max_ch < 1:
+                continue
+            host_name = _get_host_name(pa, info)
+            name = info.get("name", "")
+            default_rate = int(info.get("defaultSampleRate", 44100))
+
+            hn = host_name.lower()
+            if "directsound" in hn:
+                host_base = 0.0
+            elif "wasapi" in hn and "wdm-ks" not in hn:
+                host_base = 0.1
+            elif "mme" in hn:
+                host_base = 1.0
+            else:
+                host_base = 2.0
+
+            rate_penalty = abs(default_rate - SAMPLE_RATE) / SAMPLE_RATE
+            ch_bonus = -0.01 * max(0, max_ch - 1)
+            score = host_base + rate_penalty + ch_bonus
+            candidates.append((score, i, max_ch, name))
+
+        candidates.sort(key=lambda x: x[0])
+        return candidates
 
     def _audio_callback(self, in_data, frame_count, time_info, status):
         """PyAudio stream callback — called from audio thread."""
@@ -248,9 +338,17 @@ class AudioCapture:
             logger.debug("Audio callback status flags: %s", status)
 
         if in_data and self._running:
-            # Convert int16 → float32 for downstream
+            # Convert int16 → float32
             audio_i16 = np.frombuffer(in_data, dtype=np.int16)
             audio_f32 = audio_i16.astype(np.float32) / 32768.0
+
+            # Downmix multi-channel to mono (average all channels).
+            # Microphone arrays with n channels deliver interleaved samples:
+            #   [ch0_s0, ch1_s0, ..., chN_s0, ch0_s1, ch1_s1, ..., chN_s1, ...]
+            # We reshape to (total_samples, n_channels) and mean across columns.
+            ch = self._actual_channels
+            if ch > 1 and len(audio_f32) >= ch:
+                audio_f32 = audio_f32.reshape(-1, ch).mean(axis=1)
 
             # Resample from the device's capture rate to the 16kHz the buffer
             # and ASR expect. Built-in mics (esp. on macOS) rarely run at 16kHz,
@@ -288,28 +386,22 @@ class AudioCapture:
 
             device_info = pa.get_device_info_by_index(device_index)
             name = device_info.get("name", "?")
-            max_ch = device_info.get("maxInputChannels", 0)
             self._diagnostic = f"Device: {name}"
 
-            # Negotiate sample rate
-            self._effective_rate = _find_supported_rate(pa, device_index, self.sample_rate)
-
-            logger.info(
-                "Opening stream: device=[%d] %s, ch=%d, rate=%d, format=int16",
-                device_index, name, max_ch, self._effective_rate,
+            self._effective_rate = _find_supported_rate(
+                pa, device_index, self.sample_rate, channels=self._actual_channels,
             )
-
-            self._stream = pa.open(
-                format=FORMAT,
-                channels=CHANNELS,
-                rate=self._effective_rate,
-                input=True,
-                input_device_index=device_index,
-                frames_per_buffer=CHUNK_SIZE,
-                stream_callback=self._audio_callback,
-            )
-            self._diagnostic = f"Stream active: {name}"
+            self._open_stream(pa, device_index, name, self._actual_channels)
             self._stream.start_stream()
+
+            self._diagnostic = (
+                f"Stream active: {name} ({self._actual_channels}ch"
+                f"@{self._effective_rate}Hz)"
+            )
+            logger.info(
+                "Audio stream opened: [%d] %s, %dch @ %dHz",
+                device_index, name, self._actual_channels, self._effective_rate,
+            )
 
             # Block while running
             while self._running and self._stream and self._stream.is_active():
@@ -322,13 +414,37 @@ class AudioCapture:
             if self._on_error:
                 self._on_error(msg)
         finally:
-            if self._stream:
-                try: self._stream.stop_stream()
-                except Exception: pass
-                try: self._stream.close()
-                except Exception: pass
-                self._stream = None
+            self._close_stream()
             if pa:
                 try: pa.terminate()
                 except Exception: pass
                 self._pyaudio_ref = None
+
+    def _open_stream(self, pa, device_index: int, name: str, channels: int):
+        """Open the PyAudio input stream."""
+        logger.info(
+            "Opening stream: device=[%d] %s, ch=%d, rate=%d, format=int16",
+            device_index, name, channels, self._effective_rate,
+        )
+        self._stream = pa.open(
+            format=FORMAT,
+            channels=channels,
+            rate=self._effective_rate,
+            input=True,
+            input_device_index=device_index,
+            frames_per_buffer=CHUNK_SIZE,
+            stream_callback=self._audio_callback,
+        )
+
+    def _close_stream(self):
+        """Safely close the audio stream."""
+        if self._stream:
+            try:
+                self._stream.stop_stream()
+            except Exception:
+                pass
+            try:
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None

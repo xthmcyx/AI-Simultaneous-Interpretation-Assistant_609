@@ -77,7 +77,12 @@ class VoiceTypingEngine(ASREngine):
     # ── Lifecycle ──────────────────────────────────────────────────
 
     def start(self):
-        """Open AcceptDialog, trigger Win+H, begin polling text."""
+        """Open AcceptDialog, trigger Win+H, begin polling text.
+
+        Qt widgets and timers MUST live on the main (GUI) thread.
+        start() may be called from any thread (e.g. PipelineWorker QThread),
+        so GUI operations are dispatched to the main thread.
+        """
         if self._running:
             return
 
@@ -87,11 +92,21 @@ class VoiceTypingEngine(ASREngine):
         self._running = True
         self._reset_text_state()
 
-        # Create and show the AcceptDialog
-        self._dialog = AcceptDialog(self)
-        self._dialog.set_stop_callback(self._on_dialog_stop)
-        self._dialog.set_force_submit_callback(self._on_force_submit)
-        self._dialog.show()
+        # threading.Event synchronises GUI setup before we return so the
+        # Win+H trigger thread below doesn't race against dialog creation.
+        self._gui_ready = threading.Event()
+
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, self._setup_gui)
+        # ^ singleShot with interval=0 queues the callable on the main
+        #   thread's event loop regardless of which thread we're on.
+
+        if not self._gui_ready.wait(timeout=5.0):
+            logger.error("Timed out waiting for GUI setup on main thread")
+            self._running = False
+            raise RuntimeError(
+                "Voice Typing GUI setup timed out — is the Qt event loop running?"
+            )
 
         # Trigger Win+H via simulated keypress after a brief delay
         # (give the dialog time to render and grab focus)
@@ -101,31 +116,47 @@ class VoiceTypingEngine(ASREngine):
             name="voice-typing-trigger",
         ).start()
 
-        # Start polling timer
-        from PyQt6.QtCore import QTimer
-        self._poll_timer = QTimer()
-        self._poll_timer.timeout.connect(self._poll_text)
-        self._poll_timer.start(self._poll_interval_ms)
-
         logger.info("Voice Typing engine started")
 
+    def _setup_gui(self):
+        """Create dialog and poll timer — MUST run on the Qt main thread."""
+        try:
+            self._dialog = AcceptDialog(self)
+            self._dialog.set_stop_callback(self._on_dialog_stop)
+            self._dialog.set_force_submit_callback(self._on_force_submit)
+            self._dialog.show()
+
+            from PyQt6.QtCore import QTimer
+            self._poll_timer = QTimer()
+            self._poll_timer.timeout.connect(self._poll_text)
+            self._poll_timer.start(self._poll_interval_ms)
+        finally:
+            self._gui_ready.set()
+
     def stop(self):
-        """Close dialog, stop polling, clean up."""
+        """Close dialog, stop polling, clean up.
+
+        Qt widget operations (close, timer stop) are dispatched to the
+        main thread when we're not already on it.
+        """
         if not self._running:
             return
 
         logger.info("Stopping Voice Typing engine...")
         self._running = False
 
-        # Stop poll timer
-        if self._poll_timer:
-            self._poll_timer.stop()
-            self._poll_timer = None
+        from PyQt6.QtCore import QTimer
 
-        # Close dialog
-        if self._dialog:
-            self._dialog.close()
-            self._dialog = None
+        def _teardown_gui():
+            """Run on the Qt main thread — stop timer and close dialog."""
+            if self._poll_timer:
+                self._poll_timer.stop()
+                self._poll_timer = None
+            if self._dialog:
+                self._dialog.close()
+                self._dialog = None
+
+        QTimer.singleShot(0, _teardown_gui)
 
         self._reset_text_state()
         logger.info("Voice Typing engine stopped")
