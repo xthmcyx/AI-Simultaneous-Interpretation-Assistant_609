@@ -7,10 +7,10 @@ and manages the subtitle overlay window.
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QSplitter, QSystemTrayIcon, QMenu, QMessageBox,
-    QApplication,
+    QApplication, QStyle,
 )
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QIcon, QAction, QKeySequence, QShortcut
+from PyQt6.QtGui import QIcon, QAction, QKeySequence, QShortcut, QPixmap, QPainter, QColor, QFont
 
 from .control_panel import ControlPanel
 from .segment_display import SegmentDisplay
@@ -127,8 +127,21 @@ class MainWindow(QMainWindow):
             return
 
         self.tray_icon = QSystemTrayIcon(self)
-        # Use a text-based icon (no icon file needed)
         self.tray_icon.setToolTip("AI 同声传译助手")
+
+        # Generate a small programmatic icon so Qt doesn't warn
+        pixmap = QPixmap(32, 32)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor("#e94560"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(4, 4, 24, 24)
+        painter.setPen(QColor("white"))
+        painter.setFont(QFont("Arial", 12, QFont.Weight.Bold))
+        painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "译")
+        painter.end()
+        self.tray_icon.setIcon(QIcon(pixmap))
 
         tray_menu = QMenu()
 
