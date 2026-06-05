@@ -2,6 +2,17 @@
 
 import sys
 import os
+import io
+
+# ── Encoding fix: ensure stdout/stderr output doesn't crash ──
+# Chinese device names contain non-GBK characters on Windows.
+# Wrap stdout/stderr in UTF-8 with error replacement.
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name)
+    if hasattr(_stream, "buffer") and _stream.encoding.lower() in ("gbk", "cp936", "cp1252"):
+        setattr(sys, _stream_name,
+                io.TextIOWrapper(_stream.buffer, encoding="utf-8", errors="replace"))
+        getattr(sys, _stream_name).encoding = "utf-8"
 
 # ── SSL Workaround for Windows ─────────────────────────────────
 # HuggingFace Hub (used by faster-whisper) uses httpx for HTTPS.
