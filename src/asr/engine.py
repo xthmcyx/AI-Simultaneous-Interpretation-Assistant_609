@@ -31,6 +31,7 @@ class ASREngine(ABC):
         self._on_segment: Optional[Callable[[ASRSegment], None]] = None
         self._on_partial: Optional[Callable[[str], None]] = None
         self._running = False
+        self._on_error: Optional[Callable[[str], None]] = None
 
     def set_segment_callback(self, callback: Callable[[ASRSegment], None]):
         """Set callback for finalized speech segments."""
@@ -74,3 +75,40 @@ class ASREngine(ABC):
         """Emit partial transcription to the callback."""
         if self._on_partial:
             self._on_partial(text)
+
+    # ── Common properties (may be overridden by engines) ──────
+
+    @property
+    def current_partial(self) -> str:
+        """Current intermediate (unfinalized) recognition text.
+
+        Engines that support partial recognition should override this.
+        Default returns empty string.
+        """
+        return ""
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether the engine is currently connected to its backend.
+
+        Default returns ``self._running``, which works for local engines
+        (SAPI) and is overridden by networked engines (iFlytek).
+        """
+        return self._running
+
+    @property
+    def buffer_duration(self) -> float:
+        """Duration (seconds) of audio buffered but not yet recognized.
+
+        Engines that buffer audio internally should override this.
+        Default returns 0.0.
+        """
+        return 0.0
+
+    def set_error_callback(self, callback: Callable[[str], None]):
+        """Register a callback for non-fatal engine errors.
+
+        Args:
+            callback: Called with an error message string.
+        """
+        self._on_error = callback
