@@ -358,25 +358,36 @@ class PipelineOrchestrator:
     # ── Thread Management ───────────────────────────────────────
 
     def _start_asr_thread(self):
-        """Start the ASR processing thread."""
+        """Start the ASR audio-feeder thread.
+
+        Transcription now happens on its own dedicated thread inside
+        StreamingASRProcessor. This thread only feeds audio from the
+        capture buffer to the ASR processor — it never blocks on
+        Whisper inference.
+        """
         def asr_loop():
+            logger.info("ASR audio-feeder thread started")
             while self.state in (PipelineState.RUNNING, PipelineState.STARTING):
                 try:
-                    # Read audio from capture buffer
                     if self.audio_capture and self.streaming_asr:
                         audio = self.audio_capture.buffer.read(
-                            int(1.0 * 16000),  # 1 second chunks
-                            timeout=0.5,
+                            int(0.5 * 16000),  # 0.5s chunks — small, smooth
+                            timeout=0.3,
                         )
                         if len(audio) > 0:
                             latency_tracker.start("asr")
                             self.streaming_asr.add_audio(audio)
-                            segments = self.streaming_asr.process()
+                            # Collect any completed segments (non-blocking)
+                            segments = self.streaming_asr.collect_results()
+                        else:
+                            time.sleep(0.05)
                 except Exception as e:
-                    logger.error("ASR thread error: %s", e)
+                    logger.error("ASR feeder thread error: %s", e)
                     time.sleep(0.5)
 
-        self._asr_thread = threading.Thread(target=asr_loop, daemon=True)
+        self._asr_thread = threading.Thread(
+            target=asr_loop, daemon=True, name="ASR-feeder"
+        )
         self._asr_thread.start()
 
     def _start_tts_loop(self):

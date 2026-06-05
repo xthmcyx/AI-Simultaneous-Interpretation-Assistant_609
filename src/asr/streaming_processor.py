@@ -27,6 +27,9 @@ class StreamingASRProcessor:
     Uses faster-whisper directly for chunk-based streaming transcription.
     Implements a simple stability policy: text that appears in consecutive
     transcription passes is considered committed and emitted as a segment.
+
+    All transcription runs in a dedicated background thread so the GUI
+    thread is never blocked by the Whisper model inference.
     """
 
     def __init__(
@@ -40,17 +43,6 @@ class StreamingASRProcessor:
         vad_enabled: bool = True,
         vad_aggressiveness: int = 2,
     ):
-        """
-        Args:
-            model_size: Whisper model size (tiny, base, small, medium, large-v3, turbo, distil-large-v3).
-            device: cpu or cuda.
-            compute_type: int8, float16, float32.
-            language: Source language code.
-            min_chunk_size: Minimum audio chunk size in seconds before processing.
-            max_segment_length: Maximum segment length in seconds before forced flush.
-            vad_enabled: Enable voice activity detection to skip silence.
-            vad_aggressiveness: VAD mode 0-3 (higher = more aggressive).
-        """
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
@@ -70,30 +62,34 @@ class StreamingASRProcessor:
         self._segment_counter = 0
 
         # Stability tracking for word-level self-correction
-        self._last_text = ""        # Previous transcription pass result
-        self._last_committed = ""   # Text already committed (emitted)
-        self._pending_text = ""     # Text seen only once (not yet stable)
+        self._last_text = ""
+        self._last_committed = ""
+        self._pending_text = ""
+
+        # Transcription runs on its own thread so it never blocks the GUI
+        self._transcribe_lock = threading.Lock()
+        self._transcribe_thread: Optional[threading.Thread] = None
+        self._latest_result: list[ASRSegment] = []
+        self._result_ready = threading.Event()
 
         # Callbacks
         self._on_segment: Optional[Callable[[ASRSegment], None]] = None
         self._on_partial: Optional[Callable[[str], None]] = None
 
     def set_segment_callback(self, callback: Callable[[ASRSegment], None]):
-        """Set callback for finalized speech segments."""
         self._on_segment = callback
 
     def set_partial_callback(self, callback: Callable[[str], None]):
-        """Set callback for partial (uncommitted) transcription."""
         self._on_partial = callback
 
+    # ── Lifecycle ──────────────────────────────────────────────────
+
     def start(self):
-        """Initialize and start the streaming ASR processor."""
         if self._running:
             return
 
         logger.info("Starting streaming ASR processor...")
 
-        # Load faster-whisper model
         from faster_whisper import WhisperModel
 
         logger.info(
@@ -112,12 +108,8 @@ class StreamingASRProcessor:
         except Exception as e:
             error_msg = str(e)
             if "CERTIFICATE" in error_msg or "SSL" in error_msg or "ConnectError" in error_msg:
-                logger.warning(
-                    "SSL certificate error downloading model. "
-                    "Retrying with SSL verification disabled..."
-                )
+                logger.warning("SSL error, retrying with verification disabled...")
                 self._apply_ssl_workaround()
-                # Retry once
                 self._model = WhisperModel(
                     self.model_size,
                     device=self.device,
@@ -130,7 +122,7 @@ class StreamingASRProcessor:
         elapsed = time.perf_counter() - start
         logger.info("Model loaded in %.1f seconds", elapsed)
 
-        # Initialize VAD if enabled
+        # VAD
         if self.vad_enabled:
             try:
                 import webrtcvad
@@ -148,135 +140,134 @@ class StreamingASRProcessor:
         self._last_committed = ""
         self._pending_text = ""
 
+        # Start background transcription thread
+        self._transcribe_thread = threading.Thread(
+            target=self._transcribe_loop, daemon=True, name="ASR-transcribe"
+        )
+        self._transcribe_thread.start()
+
         logger.info("Streaming ASR processor started")
 
     def stop(self):
-        """Stop the streaming ASR processor."""
         if not self._running:
             return
-
-        # Flush remaining buffer
+        self._running = False
+        self._result_ready.set()  # unblock the transcribe thread
         if len(self._buffer) > 512:
             self._force_flush()
-
-        self._running = False
         self._model = None
         self._vad = None
         logger.info("Streaming ASR processor stopped")
 
+    # ── Audio input (called from the ASR feeder thread) ────────────
+
     def add_audio(self, audio: np.ndarray):
-        """Add audio data to the processing buffer.
-
-        Args:
-            audio: Float32 numpy array at 16kHz.
-        """
         if len(audio) > 0:
-            self._buffer = np.concatenate([self._buffer, audio])
+            with self._transcribe_lock:
+                self._buffer = np.concatenate([self._buffer, audio])
 
-    def process(self) -> list[ASRSegment]:
-        """Process buffered audio and return newly committed segments.
+    # ── Result collector (called from the ASR feeder thread) ───────
 
-        Should be called periodically (e.g., every 0.5-1.0 seconds).
+    def collect_results(self) -> list[ASRSegment]:
+        """Return any segments produced by the background transcribe thread.
 
-        Strategy:
-        1. When buffer reaches min_chunk_size seconds, transcribe the full buffer
-        2. Compare new transcription with previous to find stable (committed) text
-        3. Emit committed text as segments
-        4. Force-flush when buffer exceeds max_segment_length
-
-        Returns:
-            List of newly finalized ASRSegment objects.
+        This is non-blocking: it checks whether a new result is ready
+        and returns [] immediately if not.
         """
-        min_samples = int(self.min_chunk_size * self._sample_rate)
-        if not self._running or self._model is None or len(self._buffer) < min_samples:
-            return []
+        if self._result_ready.is_set():
+            with self._transcribe_lock:
+                results = list(self._latest_result)
+                self._latest_result.clear()
+            self._result_ready.clear()
+            return results
+        return []
 
-        # Check if we should force-flush (buffer too large)
-        max_samples = int(self.max_segment_length * self._sample_rate)
-        force_flush = len(self._buffer) >= max_samples
+    # ── Background transcribe loop (NEVER blocks the caller) ───────
 
-        # Take a snapshot of the current buffer
-        chunk = self._buffer.copy()
+    def _transcribe_loop(self):
+        """Runs in a dedicated thread, transcribes buffered audio."""
+        logger.info("Transcribe thread started")
+        while self._running:
+            try:
+                # Take a snapshot of the buffer (needs enough audio)
+                with self._transcribe_lock:
+                    min_samples = int(self.min_chunk_size * self._sample_rate)
+                    if len(self._buffer) < min_samples:
+                        time.sleep(0.15)
+                        continue
+                    chunk = self._buffer.copy()
+                    max_samples = int(self.max_segment_length * self._sample_rate)
+                    force_flush = len(chunk) >= max_samples
 
-        # VAD filtering (but keep original buffer intact for context)
-        vad_filtered = self._apply_vad(chunk)
-        if vad_filtered is not None and len(vad_filtered) < 512:
-            # Almost entirely silence — keep accumulating
-            return []
+                # VAD
+                vad_filtered = self._apply_vad(chunk)
+                if vad_filtered is not None and len(vad_filtered) < 512:
+                    time.sleep(0.15)
+                    continue
 
-        # Use VAD-filtered audio for transcription if available
-        transcribe_audio = vad_filtered if vad_filtered is not None else chunk
+                transcribe_audio = vad_filtered if vad_filtered is not None else chunk
 
-        segments = []
-        try:
-            # Transcribe the current buffer
-            full_text = self._transcribe(transcribe_audio)
+                # ── THIS IS THE HEAVY CALL (blocking, but on its own thread) ──
+                full_text = self._transcribe(transcribe_audio)
+                # ─────────────────────────────────────────────────────────────
 
-            if not full_text:
-                return []
+                if not full_text:
+                    time.sleep(0.15)
+                    continue
 
-            # Emit partial text for display
-            if self._on_partial:
-                self._on_partial(full_text)
+                # Emit partial for GUI
+                if self._on_partial:
+                    self._on_partial(full_text)
 
-            # Find newly committed text via stability check
-            # Text is committed if it appeared in the previous pass AND this pass
-            committed_text = self._find_committed(full_text)
+                # Stability check
+                committed_text = self._find_committed(full_text)
 
-            if committed_text:
-                self._segment_counter += 1
+                segments = []
+                if committed_text:
+                    self._segment_counter += 1
+                    chunk_duration = len(chunk) / self._sample_rate
+                    seg = ASRSegment(
+                        text=committed_text.strip(),
+                        start_time=self._processed_time,
+                        end_time=self._processed_time + chunk_duration,
+                        is_final=True,
+                        confidence=0.85,
+                    )
+                    segments.append(seg)
+                    self._last_committed = full_text
 
-                # Estimate timestamps
-                chunk_duration = len(chunk) / self._sample_rate
-                seg_start = self._processed_time
-                seg_end = self._processed_time + chunk_duration
+                    # Trim consumed audio
+                    if not force_flush:
+                        with self._transcribe_lock:
+                            trim_samples = int(len(self._buffer) * 0.5)
+                            self._buffer = self._buffer[trim_samples:]
+                            self._processed_time += trim_samples / self._sample_rate
 
-                seg = ASRSegment(
-                    text=committed_text.strip(),
-                    start_time=seg_start,
-                    end_time=seg_end,
-                    is_final=True,
-                    confidence=0.85,
-                )
+                if force_flush:
+                    self._processed_time += len(self._buffer) / self._sample_rate
+                    with self._transcribe_lock:
+                        self._buffer = np.array([], dtype=np.float32)
+                    self._last_text = ""
+                    self._last_committed = ""
 
-                if self._on_segment:
-                    self._on_segment(seg)
-                segments.append(seg)
+                # Fire callbacks and store results
+                for seg in segments:
+                    if self._on_segment:
+                        self._on_segment(seg)
 
-                # Update committed tracking
-                self._last_committed = full_text
+                with self._transcribe_lock:
+                    self._latest_result.extend(segments)
+                self._result_ready.set()
 
-                # Trim buffer: remove audio up to the committed point
-                # (approximate: remove proportionally)
-                if not force_flush:
-                    trim_samples = int(len(self._buffer) * 0.5)  # Trim ~half
-                    self._buffer = self._buffer[trim_samples:]
-                    self._processed_time += trim_samples / self._sample_rate
+            except Exception as e:
+                logger.error("Transcribe thread error: %s", e)
+                time.sleep(0.5)
 
-            # Force flush: clear buffer entirely
-            if force_flush:
-                self._processed_time += len(self._buffer) / self._sample_rate
-                self._buffer = np.array([], dtype=np.float32)
-                self._last_text = ""
-                self._last_committed = ""
-
-        except Exception as e:
-            logger.error("Streaming ASR processing error: %s", e)
-
-        return segments
+    # ── Transcription ──────────────────────────────────────────────
 
     def _transcribe(self, audio: np.ndarray) -> str:
-        """Transcribe audio using faster-whisper.
-
-        Args:
-            audio: Float32 numpy array at 16kHz.
-
-        Returns:
-            Transcribed text.
-        """
         if len(audio) < 512:
             return ""
-
         try:
             segments, info = self._model.transcribe(
                 audio,
@@ -286,73 +277,41 @@ class StreamingASRProcessor:
                 without_timestamps=True,
                 condition_on_previous_text=False,
             )
-
-            # Concatenate all segments
             texts = [seg.text.strip() for seg in segments if seg.text.strip()]
             return " ".join(texts)
-
         except Exception as e:
             logger.error("Transcription error: %s", e)
             return ""
 
+    # ── Stability ──────────────────────────────────────────────────
+
     def _find_committed(self, current_text: str) -> str:
-        """Find the stable (committed) prefix of the current text.
-
-        Uses a simple prefix-matching heuristic:
-        - Text that's identical to the previous pass is committed
-        - Text that starts with the same prefix as last time has that prefix committed
-
-        Returns:
-            The newly committed text (not including previously committed text).
-        """
-        # Store current text for next comparison
         prev_text = self._last_text
         self._last_text = current_text
-
         if not current_text:
             return ""
-
-        # If identical to previous, the new portion beyond last_committed is committed
         if current_text == prev_text:
             if current_text.startswith(self._last_committed):
-                new_text = current_text[len(self._last_committed):].strip()
-                return new_text
+                return current_text[len(self._last_committed):].strip()
             return ""
-
-        # Find common prefix with previous text
         common_len = 0
         for i, (c1, c2) in enumerate(zip(current_text, prev_text)):
             if c1 == c2:
                 common_len = i + 1
             else:
                 break
-
         common_prefix = current_text[:common_len].strip() if common_len > 0 else ""
-
-        # The committed part is the common prefix beyond what was already committed
         if common_prefix and common_prefix.startswith(self._last_committed):
-            new_text = common_prefix[len(self._last_committed):].strip()
-            if new_text:
-                return new_text
-
-        # If no common prefix found (or all already committed), check if
-        # the entire current text appears to be stable (same length as previous)
-        if len(current_text) >= len(prev_text) and prev_text:
-            # Previous text might have been stable
-            return ""
-
+            return common_prefix[len(self._last_committed):].strip()
         return ""
 
     def _force_flush(self):
-        """Force-emit all remaining buffered text as a segment."""
         if len(self._buffer) < 512:
             self._buffer = np.array([], dtype=np.float32)
             return
-
         text = self._transcribe(self._buffer)
         if text:
             self._segment_counter += 1
-
             seg = ASRSegment(
                 text=text.strip(),
                 start_time=self._processed_time,
@@ -362,94 +321,60 @@ class StreamingASRProcessor:
             )
             if self._on_segment:
                 self._on_segment(seg)
-
         self._buffer = np.array([], dtype=np.float32)
         self._last_text = ""
         self._last_committed = ""
 
+    # ── VAD ────────────────────────────────────────────────────────
+
     def _apply_vad(self, audio: np.ndarray) -> Optional[np.ndarray]:
-        """Apply Voice Activity Detection to filter silence.
-
-        Args:
-            audio: Float32 audio samples at 16kHz.
-
-        Returns:
-            Audio with only voice frames, or None if VAD is disabled.
-        """
         if self._vad is None or len(audio) == 0:
-            return None  # None means "not filtered"
-
+            return None
         try:
-            # VAD operates on 16-bit PCM, 30ms frames
             frame_duration_ms = 30
             frame_size = int(self._sample_rate * frame_duration_ms / 1000)
-
-            # Convert float32 to int16
             int16_audio = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
-
             voice_frames = []
             for i in range(0, len(int16_audio) - frame_size + 1, frame_size):
                 frame = int16_audio[i : i + frame_size]
                 if self._vad.is_speech(frame.tobytes(), self._sample_rate):
                     voice_frames.append(audio[i : i + frame_size])
-
             if voice_frames:
                 result = np.concatenate(voice_frames)
-                # If more than 90% was silent, return empty
                 if len(result) < len(audio) * 0.1:
                     return np.array([], dtype=np.float32)
                 return result
             return np.array([], dtype=np.float32)
-
         except Exception as e:
             logger.debug("VAD error: %s", e)
-            return None  # Fall back to unfiltered
+            return None
+
+    # ── SSL workaround ─────────────────────────────────────────────
 
     @staticmethod
     def _apply_ssl_workaround():
-        """Patch HTTP libraries to skip SSL verification.
-
-        Modifies httpx, ssl, urllib3, and requests modules in-place
-        so that huggingface_hub can download models on systems with
-        broken CA bundles.
-        """
         import os, ssl
         ssl._create_default_https_context = ssl._create_unverified_context
         os.environ.setdefault("HF_HUB_DISABLE_SSL_VERIFY", "1")
-
-        # Patch httpx Client.__init__ in-place (huggingface_hub uses httpx)
         try:
             import httpx
-            _orig_client_init = httpx.Client.__init__
-            def _patched_client_init(self, *args, **kwargs):
-                kwargs.setdefault("verify", False)
-                _orig_client_init(self, *args, **kwargs)
-            httpx.Client.__init__ = _patched_client_init
-
-            _orig_async_init = httpx.AsyncClient.__init__
-            def _patched_async_init(self, *args, **kwargs):
-                kwargs.setdefault("verify", False)
-                _orig_async_init(self, *args, **kwargs)
-            httpx.AsyncClient.__init__ = _patched_async_init
+            _orig = httpx.Client.__init__
+            def _patched(self, *a, **kw):
+                kw.setdefault("verify", False)
+                _orig(self, *a, **kw)
+            httpx.Client.__init__ = _patched
         except ImportError:
             pass
-
         try:
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         except Exception:
             pass
-        try:
-            import requests
-            requests.packages.urllib3.disable_warnings(
-                requests.packages.urllib3.exceptions.InsecureRequestWarning
-            )
-        except Exception:
-            pass
+
+    # ── Properties ─────────────────────────────────────────────────
 
     @property
     def buffer_duration(self) -> float:
-        """Current buffer duration in seconds."""
         return len(self._buffer) / self._sample_rate
 
     @property
