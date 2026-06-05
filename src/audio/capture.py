@@ -11,8 +11,10 @@ import numpy as np
 try:
     import pyaudio
     HAS_PYAUDIO = True
+    FORMAT = pyaudio.paInt16       # 16-bit PCM — most widely supported
 except ImportError:
     HAS_PYAUDIO = False
+    FORMAT = None                  # set lazily; start() raises a clear error
 
 from .ring_buffer import RingBuffer
 from .device_manager import device_manager, AudioDevice
@@ -20,10 +22,9 @@ from .device_manager import device_manager, AudioDevice
 logger = logging.getLogger(__name__)
 
 # Audio format constants
-FORMAT = pyaudio.paInt16           # 16-bit PCM — most widely supported
-SAMPLE_RATE = 16000                 # Whisper target rate
+SAMPLE_RATE = 16000                 # ASR target rate (iFlytek / Whisper expect 16kHz)
 CHANNELS = 1
-CHUNK_SIZE = 1024                   # Samples per callback (~64ms)
+CHUNK_SIZE = 1024                   # Samples per callback (~64ms at 16kHz)
 
 
 class AudioSource(Enum):
@@ -34,8 +35,12 @@ class AudioSource(Enum):
 def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
     """Find a sample rate actually supported by the device, closest to target.
 
-    PyAudio may raise if we ask for 16000 on a device that only does 44100.
-    Returns the chosen rate (target if supported, else nearest supported).
+    PyAudio raises if we ask for 16000 on a device that only does 44100/48000
+    (this is the common case for built-in macOS microphones). Whatever rate we
+    pick here, the capture callback resamples to SAMPLE_RATE before downstream
+    use, so the only goal is to choose a rate the hardware will actually open.
+
+    Returns the chosen capture rate.
     """
     standard_rates = [8000, 11025, 16000, 22050, 44100, 48000, 96000]
     # Try the target first
@@ -48,7 +53,7 @@ def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
             return target
     except Exception:
         pass
-    # Fallback: try each standard rate
+    # Fallback: try each standard rate, nearest to target first
     for rate in sorted(standard_rates, key=lambda r: abs(r - target)):
         try:
             ok = pyaudio_obj.is_format_supported(
@@ -56,13 +61,38 @@ def _find_supported_rate(pyaudio_obj, device_index: int, target: int) -> int:
                 input_channels=CHANNELS, input_format=FORMAT,
             )
             if ok:
-                logger.info("Device does not support %d Hz — using %d Hz instead", target, rate)
+                logger.info("Device does not support %d Hz — capturing at %d Hz (will resample)", target, rate)
                 return rate
         except Exception:
             continue
-    # Last resort
+    # Last resort: use the device's reported default rate (always openable on macOS)
+    try:
+        info = pyaudio_obj.get_device_info_by_index(device_index)
+        default_rate = int(info.get("defaultSampleRate", target))
+        if default_rate > 0:
+            logger.info("Falling back to device default rate %d Hz (will resample)", default_rate)
+            return default_rate
+    except Exception:
+        pass
     logger.warning("Could not determine supported rate — using %d (may fail)", target)
     return target
+
+
+def _resample_linear(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Resample mono float32 audio from src_rate to dst_rate via linear interpolation.
+
+    No external dependency (avoids scipy). Quality is more than sufficient for
+    speech recognition. Returns float32 audio at dst_rate.
+    """
+    if src_rate == dst_rate or len(audio) == 0:
+        return audio
+    dst_len = int(round(len(audio) * dst_rate / src_rate))
+    if dst_len <= 0:
+        return np.array([], dtype=np.float32)
+    # Map each output sample back to a fractional input index
+    src_index = np.linspace(0.0, len(audio) - 1, dst_len)
+    resampled = np.interp(src_index, np.arange(len(audio)), audio)
+    return resampled.astype(np.float32)
 
 
 class AudioCapture:
@@ -127,6 +157,18 @@ class AudioCapture:
     def start(self):
         if self._running:
             logger.warning("Audio capture already running")
+            return
+
+        if not HAS_PYAUDIO:
+            msg = (
+                "PyAudio is not installed — cannot capture microphone audio.\n"
+                "Install it with:  pip install pyaudio\n"
+                "On macOS you must first install PortAudio:  brew install portaudio"
+            )
+            self._diagnostic = "PyAudio not installed"
+            logger.error(msg)
+            if self._on_error:
+                self._on_error(msg)
             return
 
         self._running = True
@@ -209,6 +251,16 @@ class AudioCapture:
             # Convert int16 → float32 for downstream
             audio_i16 = np.frombuffer(in_data, dtype=np.int16)
             audio_f32 = audio_i16.astype(np.float32) / 32768.0
+
+            # Resample from the device's capture rate to the 16kHz the buffer
+            # and ASR expect. Built-in mics (esp. on macOS) rarely run at 16kHz,
+            # so without this the audio would be the wrong speed/pitch and ASR
+            # would return garbage or nothing.
+            if self._effective_rate != self.sample_rate:
+                audio_f32 = _resample_linear(
+                    audio_f32, self._effective_rate, self.sample_rate
+                )
+
             self.buffer.write(audio_f32)
 
             # RMS for the GUI meter (use float32 range)

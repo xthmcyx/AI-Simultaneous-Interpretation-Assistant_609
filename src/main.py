@@ -20,6 +20,27 @@ import argparse
 from pathlib import Path
 
 
+def _ensure_qt_plugin_path():
+    """Point Qt at PyQt6's bundled platform plugins if not already set.
+
+    On macOS with Anaconda, Qt often fails to locate the 'cocoa' platform
+    plugin ("Could not find the Qt platform plugin"), because the plugin
+    path isn't exported. Set it from the installed PyQt6 package so the GUI
+    starts without a manual `export QT_QPA_PLATFORM_PLUGIN_PATH=...`.
+    """
+    if os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH"):
+        return
+    try:
+        import PyQt6
+        plugin_dir = (
+            Path(PyQt6.__file__).parent / "Qt6" / "plugins" / "platforms"
+        )
+        if plugin_dir.is_dir():
+            os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(plugin_dir)
+    except Exception:
+        pass  # If PyQt6 isn't importable, the real import below will report it.
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="AI Simultaneous Interpretation Assistant"
@@ -46,6 +67,16 @@ def main():
     if args.no_gui:
         print("CLI mode not yet implemented. Use GUI mode.")
         sys.exit(0)
+
+    # Configure logging (console + logs/app_YYYYMMDD.log) so ASR/translation
+    # activity is visible. Without this the app ran with no diagnostics.
+    import logging
+    from src.utils.logger import setup_logging
+    from src.config import config
+    level_name = str(config.get("logging.level", "INFO")).upper()
+    setup_logging(getattr(logging, level_name, logging.INFO))
+
+    _ensure_qt_plugin_path()
 
     from PyQt6.QtWidgets import QApplication
     from src.gui.main_window import MainWindow

@@ -116,10 +116,21 @@ class PipelineOrchestrator:
         elif engine_type == "voice_typing":
             return VoiceTypingEngine(language=config.asr_language)
 
+        elif engine_type == "whisper":
+            # Local, offline ASR — no credentials needed. Imported lazily so
+            # faster-whisper is only required when this engine is selected.
+            from ..asr.whisper_engine import WhisperASREngine
+            return WhisperASREngine(
+                model_size=config.get("asr.whisper.model_size", "small"),
+                device=config.get("asr.whisper.device", "cpu"),
+                compute_type=config.get("asr.whisper.compute_type", "int8"),
+                language=config.asr_language,
+            )
+
         else:
             raise ValueError(
                 f"Unknown ASR engine: '{engine_type}'. "
-                f"Supported engines: iflytek, sapi, voice_typing"
+                f"Supported engines: iflytek, sapi, voice_typing, whisper"
             )
 
     def set_callbacks(

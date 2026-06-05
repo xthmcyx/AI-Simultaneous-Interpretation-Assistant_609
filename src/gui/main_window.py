@@ -47,6 +47,8 @@ class MainWindow(QMainWindow):
         self._overlay_visible = True
         self._current_en = ""
         self._current_zh = ""
+        self.tray_icon = None        # set in _setup_tray if a tray is available
+        self._tearing_down = False   # re-entrancy guard for worker teardown
 
         self._setup_ui()
         self._setup_shortcuts()
@@ -223,12 +225,32 @@ class MainWindow(QMainWindow):
         self._show_overlay()
         self.control_panel.set_state(PipelineState.STARTING)
 
+    def _teardown_workers(self):
+        """Stop and JOIN the pipeline + poller QThreads.
+
+        Threads must be fully finished before their QThread objects are
+        destroyed, otherwise Qt aborts the process with
+        "QThread: Destroyed while thread is still running" (SIGABRT).
+        Idempotent and re-entrancy-safe.
+        """
+        if self._tearing_down:
+            return
+        self._tearing_down = True
+        try:
+            # Stop the poller first — it reads from the orchestrator.
+            if self._status_poller:
+                self._status_poller.stop()
+                self._status_poller.wait(2000)
+                self._status_poller = None
+            if self._pipeline_worker:
+                self._pipeline_worker.stop_pipeline()
+                self._pipeline_worker.wait(3000)
+                self._pipeline_worker = None
+        finally:
+            self._tearing_down = False
+
     def _on_stop(self):
-        if self._pipeline_worker:
-            self._pipeline_worker.stop_pipeline()
-        if self._status_poller:
-            self._status_poller.stop()
-            self._status_poller = None
+        self._teardown_workers()
         if self._overlay:
             self._overlay.hide()
         self.control_panel.set_state(PipelineState.STOPPED)
@@ -249,6 +271,12 @@ class MainWindow(QMainWindow):
 
     def _on_state_changed(self, state_str: str):
         state = PipelineState(state_str)
+        # A failed start leaves the poller thread spinning — clean it up so
+        # the process can exit without aborting on a still-running QThread.
+        if state == PipelineState.ERROR:
+            self._teardown_workers()
+            self.control_panel.set_state(PipelineState.STOPPED)
+            return
         self.control_panel.set_state(state)
 
     # ── Segments ──────────────────────────────────────────────
@@ -433,14 +461,14 @@ class MainWindow(QMainWindow):
             event.ignore()
         else:
             self._quit_app()
+            event.accept()
 
     def _quit_app(self):
-        if self._pipeline_worker:
-            self._pipeline_worker.stop_pipeline()
-        if self._status_poller:
-            self._status_poller.stop()
+        # Join worker threads BEFORE the window/app is destroyed, or Qt aborts
+        # with "QThread: Destroyed while thread is still running".
+        self._teardown_workers()
         if self._overlay:
             self._overlay.close()
-        if hasattr(self, "tray_icon"):
+        if self.tray_icon:
             self.tray_icon.hide()
         QApplication.quit()
