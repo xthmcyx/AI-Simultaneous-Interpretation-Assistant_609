@@ -117,3 +117,115 @@ class TestWindowsSAPIEngineUnit:
         # Test firing
         engine._on_error("test error")
         assert errors == ["test error"]
+
+    def test_current_partial_returns_last_text(self, engine):
+        """current_partial should return cached last recognized text."""
+        assert engine.current_partial == ""
+
+        engine._handle_recognition("hello world")
+        assert engine.current_partial == "hello world"
+
+        engine._handle_recognition("new text")
+        assert engine.current_partial == "new text"
+
+    def test_is_connected_property(self, engine):
+        """is_connected should return _running for SAPI (local COM)."""
+        assert not engine.is_connected
+        engine._running = True
+        assert engine.is_connected
+        engine._running = False
+        assert not engine.is_connected
+
+    def test_buffer_duration_is_zero(self, engine):
+        """SAPI manages its own mic — buffer_duration is always 0.0."""
+        assert engine.buffer_duration == 0.0
+
+    def test_handle_recognition_caches_text_before_emit(self, engine):
+        """_handle_recognition should cache text before emitting callbacks."""
+        segments = []
+        partials = []
+        engine.set_segment_callback(lambda seg: segments.append(seg))
+        engine.set_partial_callback(lambda text: partials.append(text))
+
+        # Register a segment callback that reads current_partial
+        partial_at_segment_time = []
+
+        def capture_partial(seg):
+            partial_at_segment_time.append(engine.current_partial)
+
+        engine.set_segment_callback(capture_partial)
+
+        engine._handle_recognition("test phrase")
+
+        # The cached text should equal the recognized text at segment time
+        assert partial_at_segment_time[0] == "test phrase"
+
+    def test_empty_and_whitespace_does_not_change_cache(self, engine):
+        """Empty/whitespace phrases should not overwrite _last_text cache."""
+        engine._handle_recognition("first real text")
+        assert engine.current_partial == "first real text"
+
+        engine._handle_recognition("")
+        assert engine.current_partial == "first real text"  # unchanged
+
+        engine._handle_recognition("   ")
+        assert engine.current_partial == "first real text"  # unchanged
+
+    def test_sapi_event_sink_silent_on_com_error(self):
+        """_SapiEventSink.OnRecognition should not crash on COM errors."""
+        from src.asr.sapi_engine import WindowsSAPIEngine, _SapiEventSink
+
+        engine = WindowsSAPIEngine()
+        sink = _SapiEventSink(engine)
+
+        # Simulate a COM object that raises on GetPhrase
+        class BadResult:
+            def GetPhrase(self):
+                raise RuntimeError("COM error")
+
+        # Should not raise
+        sink.OnRecognition(0, 0, 0, BadResult())
+
+    def test_sapi_event_sink_normal_path(self):
+        """_SapiEventSink.OnRecognition should forward recognized text."""
+        from src.asr.sapi_engine import WindowsSAPIEngine, _SapiEventSink
+
+        engine = WindowsSAPIEngine()
+        segments = []
+        engine.set_segment_callback(lambda seg: segments.append(seg))
+
+        sink = _SapiEventSink(engine)
+
+        # Mock a valid COM recognition result
+        class PhraseObj:
+            def GetText(self):
+                return "hello from COM"
+
+        class GoodResult:
+            def GetPhrase(self):
+                return PhraseObj()
+
+        sink.OnRecognition(0, 0, 0, GoodResult())
+        assert len(segments) == 1
+        assert segments[0].text == "hello from COM"
+
+    def test_platform_check_raises_on_linux_mock(self):
+        """_check_platform should raise RuntimeError on non-Windows."""
+        from src.asr.sapi_engine import WindowsSAPIEngine
+        import platform
+
+        if platform.system() == "Windows":
+            pytest.skip("This test is for non-Windows platforms")
+
+        engine = WindowsSAPIEngine()
+        with pytest.raises(RuntimeError):
+            engine._check_platform()
+
+    def test_handle_recognition_callback_exception_is_contained(self, engine):
+        """If a segment callback raises, _handle_recognition should not crash."""
+        def bad_callback(seg):
+            raise RuntimeError("callback explosion")
+
+        engine.set_segment_callback(bad_callback)
+        # Should not raise — exception is caught internally
+        engine._handle_recognition("this will explode in callback but survive")
