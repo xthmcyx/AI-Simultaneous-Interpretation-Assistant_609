@@ -520,10 +520,16 @@ class PipelineOrchestrator:
         audio_level = 0
         audio_chunks = 0
         audio_diag = ""
+        zero_chunks = 0
+        non_zero_chunks = 0
+        max_rms = 0.0
         if self.audio_capture:
             audio_level = self.audio_capture.current_level_percent
             audio_chunks = self.audio_capture.total_chunks
             audio_diag = getattr(self.audio_capture, 'diagnostic', '')
+            zero_chunks = getattr(self.audio_capture, '_zero_chunk_count', 0)
+            non_zero_chunks = getattr(self.audio_capture, '_non_zero_chunk_count', 0)
+            max_rms = getattr(self.audio_capture, '_max_observed_rms', 0.0)
 
         return {
             "state": self.state.value,
@@ -535,6 +541,9 @@ class PipelineOrchestrator:
             "audio_level": audio_level,
             "audio_chunks": audio_chunks,
             "audio_diagnostic": audio_diag,
+            "audio_zero_chunks": zero_chunks,
+            "audio_nonzero_chunks": non_zero_chunks,
+            "audio_max_rms": max_rms,
             "segments_processed": len(self.segment_store),
             "corrections_applied": self.correction_merger.total_corrections,
             "corrections_pending": self.correction_merger.unacknowledged_count,

@@ -4,13 +4,24 @@ Loads settings from YAML config files and environment variables.
 """
 
 import os
+import sys
 import yaml
 from pathlib import Path
 from typing import Any, Optional
 
 
+def _get_config_dir() -> Path:
+    """Return the config directory, works both dev and PyInstaller frozen."""
+    if getattr(sys, "frozen", False):
+        # Running as PyInstaller bundle — config is in sys._MEIPASS
+        return Path(sys._MEIPASS) / "config"
+    else:
+        # Running from source
+        return Path(__file__).parent.parent / "config"
+
+
 # Default config paths
-CONFIG_DIR = Path(__file__).parent.parent / "config"
+CONFIG_DIR = _get_config_dir()
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "default_config.yaml"
 PROMPTS_CONFIG_PATH = CONFIG_DIR / "prompts.yaml"
 

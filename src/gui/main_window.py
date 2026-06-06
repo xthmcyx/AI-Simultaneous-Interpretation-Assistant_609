@@ -325,9 +325,18 @@ class MainWindow(QMainWindow):
         self.control_panel.audio_level_label.setText(f"{level}%")
         segments = status.get("segments_processed", 0)
         corrections = status.get("corrections_applied", 0)
-        self.control_panel.stats_label.setText(
-            f"已翻译 {segments} 条 | 已修正 {corrections} 次"
-        )
+        # Show audio diagnostic in stats when level is zero (Windows troubleshooting)
+        stats = f"已翻译 {segments} 条 | 已修正 {corrections} 次"
+        if level == 0:
+            diag = status.get("audio_diagnostic", "")
+            chunks = status.get("audio_chunks", 0)
+            if chunks > 0:
+                # Stream is active but delivering silence — show why
+                stats = f"差分0电平(已收{chunks}帧) — {diag}"
+            else:
+                # Stream hasn't started yet
+                stats = f"差分电平0 — {diag}"
+        self.control_panel.stats_label.setText(stats)
 
     def _on_poll_status(self, status: dict):
         self._on_status_update(status)

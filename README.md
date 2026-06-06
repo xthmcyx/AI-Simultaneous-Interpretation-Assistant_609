@@ -187,3 +187,71 @@ MIT License
 <div align="center">
 Made with ❤️ by xthmcyx
 </div>
+
+## 📦 打包为可分发程序
+
+### 一键构建
+
+```powershell
+# 标准构建（包含 faster-whisper 本地识别）
+.\build.ps1
+
+# 清理旧产物后构建
+.\build.ps1 -Clean
+
+# 跳过 whisper（减小包体积，仅使用讯飞在线 ASR）
+.\build.ps1 -SkipWhisper
+
+# 同时生成 NSIS 安装包（需要安装 NSIS）
+.\build.ps1 -WithInstaller
+```
+
+### 构建产物
+
+构建完成后在 `dist/AI同声传译助手/` 目录下：
+
+```
+AI同声传译助手/
+├── AI同声传译助手.exe   ← 主程序（双击运行）
+├── 启动.bat              ← 快速启动脚本（带提示）
+├── 使用说明.txt          ← 用户配置指南
+├── config/
+│   ├── default_config.yaml
+│   └── prompts.yaml
+├── logs/
+└── README.md
+```
+
+### 手动打包
+
+```bash
+# 1. 安装 PyInstaller
+pip install pyinstaller
+
+# 2. 安装项目依赖
+pip install -r requirements.txt
+
+# 3. 构建
+pyinstaller --clean ai_sia.spec
+
+# 4. 输出在 dist/ 目录下
+```
+
+### 打包注意事项
+
+| 事项 | 说明 |
+|------|------|
+| **Whisper 模型** | `faster-whisper` 的模型文件（~1.5GB `small`/~5GB `medium`）不会打包进 exe，用户首次使用时自动下载到 `HF_HOME` |
+| **SSL 证书** | 程序会自动合并 Windows 系统根证书 + certifi，若用户环境特殊可设 `SSL_CERT_FILE` 环境变量 |
+| **Qt 插件** | spec 文件已将 `platforms/`、`styles/`、`tls/` 等 Qt6 插件目录打包，确保双击 exe 不出"找不到平台插件"错误 |
+| **asyncio** | 运行时钩子自动在 Windows 上启用 `ProactorEventLoop`，避免 edge-tts 子进程崩溃 |
+| **pywin32** | 仅在使用 Windows SAPI 语音识别时需要，打包时自动检测并包含 |
+
+### 分发建议
+
+推荐分发 **压缩包**（`dist/AI同声传译助手-v1.0.0.zip`），用户解压后即可运行：
+
+1. 解压到任意目录
+2. 双击 `AI同声传译助手.exe` 启动
+3. 首次启动在设置中配置 API Key
+4. （可选）配置讯飞 ASR 凭据获得更好的识别效果

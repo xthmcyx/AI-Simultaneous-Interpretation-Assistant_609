@@ -149,14 +149,33 @@ class AudioCapture:
         self.total_chunks: int = 0
         self._rms_alpha: float = 0.3
 
+        # Zero-data detection — helps diagnose Windows silent-mic problems
+        self._zero_chunk_count: int = 0
+        self._non_zero_chunk_count: int = 0
+        self._max_observed_rms: float = 0.0
+        self._silence_warning_emitted: bool = False
+        self._zero_consecutive: int = 0
+
         # Diagnostics
         self._diagnostic: str = ""
         self._pyaudio_ref = None  # keep alive for thread lifetime
 
     @property
     def diagnostic(self) -> str:
-        """Human-readable diagnostic string for the audio monitor."""
-        return self._diagnostic
+        """Human-readable diagnostic string for the audio monitor.
+
+        When zero-data is detected, the string includes actionable info
+        to help users (especially on Windows) self-troubleshoot.
+        """
+        base = self._diagnostic
+        # Append zero-data warning when the stream is active but silent
+        if self._zero_consecutive > 0 and self.total_chunks > 10:
+            secs = self._zero_consecutive * CHUNK_SIZE / SAMPLE_RATE
+            base += (
+                f" ⚠ 已连续 {secs:.0f} 秒无声音 — "
+                "请检查麦克风权限、设备选择或切换主机API"
+            )
+        return base
 
     @property
     def current_level_percent(self) -> int:
@@ -249,11 +268,12 @@ class AudioCapture:
                 info = pa.get_device_info_by_index(specified_index)
                 max_ch = info.get("maxInputChannels", 1)
                 name = info.get("name", str(specified_index))
-                self._diagnostic = f"Device: {name}"
+                host_name = _get_host_name(pa, info)
+                self._diagnostic = f"Device: {name} [{host_name}]"
                 self._actual_channels = max_ch
                 logger.info(
-                    "Using specified device [%d] %s (%d ch)",
-                    specified_index, name, max_ch,
+                    "Using specified device [%d] %s (%d ch, %s)",
+                    specified_index, name, max_ch, host_name,
                 )
                 return specified_index
             except Exception:
@@ -288,7 +308,14 @@ class AudioCapture:
                         break
 
         idx, max_ch, name = best[1], best[2], best[3]
-        self._diagnostic = f"Device: {name}"
+        # Get host API name for the auto-selected device for diagnostics
+        host_name = ""
+        try:
+            info = pa.get_device_info_by_index(idx)
+            host_name = f" [{_get_host_name(pa, info)}]"
+        except Exception:
+            pass
+        self._diagnostic = f"Device: {name}{host_name}"
         self._actual_channels = max_ch
         return idx
 
@@ -368,6 +395,39 @@ class AudioCapture:
             )
             self.total_chunks += 1
 
+            # ── Zero-data detection (Windows silent-mic troubleshooting) ──
+            # Track consecutive zero-chunks to detect when the mic is
+            # connected but delivering silence (common on Windows with MME
+            # multi-channel arrays or stale device preferences).
+            if rms < 1e-8:
+                self._zero_chunk_count += 1
+                self._zero_consecutive += 1
+            else:
+                self._non_zero_chunk_count += 1
+                self._zero_consecutive = 0
+                if rms > self._max_observed_rms:
+                    self._max_observed_rms = rms
+
+            # Emit a warning after ~3 seconds of continuous silence
+            SILENCE_THRESHOLD_CHUNKS = 50  # ~3.2s at 64ms/chunk
+            if (
+                self._zero_consecutive >= SILENCE_THRESHOLD_CHUNKS
+                and not self._silence_warning_emitted
+            ):
+                self._silence_warning_emitted = True
+                logger.warning(
+                    "Zero audio for %d consecutive chunks (~%.1fs) — "
+                    "microphone may be muted, in use by another app, or "
+                    "device index is stale. Try: (1) Select a different "
+                    "mic in the toolbar dropdown, (2) Check Windows mic "
+                    "privacy settings, (3) Click 'Refresh Devices'.",
+                    self._zero_consecutive,
+                    self._zero_consecutive * CHUNK_SIZE / SAMPLE_RATE,
+                )
+            elif self._zero_consecutive == 0 and self._silence_warning_emitted:
+                # Audio returned — reset warning so we can alert again later
+                self._silence_warning_emitted = False
+
         return (None, pyaudio.paContinue)
 
     def _capture_loop(self):
@@ -386,7 +446,8 @@ class AudioCapture:
 
             device_info = pa.get_device_info_by_index(device_index)
             name = device_info.get("name", "?")
-            self._diagnostic = f"Device: {name}"
+            host_name = _get_host_name(pa, device_info)
+            self._diagnostic = f"Device: {name} [{host_name}]"
 
             self._effective_rate = _find_supported_rate(
                 pa, device_index, self.sample_rate, channels=self._actual_channels,
@@ -396,7 +457,7 @@ class AudioCapture:
 
             self._diagnostic = (
                 f"Stream active: {name} ({self._actual_channels}ch"
-                f"@{self._effective_rate}Hz)"
+                f"@{self._effective_rate}Hz) [{host_name}]"
             )
             logger.info(
                 "Audio stream opened: [%d] %s, %dch @ %dHz",

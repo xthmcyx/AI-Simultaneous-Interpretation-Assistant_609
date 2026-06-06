@@ -1,14 +1,25 @@
 """Structured logging setup."""
 
 import logging
+import os
 import sys
 from pathlib import Path
 from datetime import datetime
 
 
+def _get_log_dir() -> Path:
+    """Return the log directory — next to .exe when frozen, project root in dev."""
+    if getattr(sys, "frozen", False):
+        # In frozen mode, write logs next to the .exe so users can find them
+        log_dir = Path(sys.executable).parent / "logs"
+    else:
+        log_dir = Path(__file__).parent.parent.parent / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir
+
+
 # Log directory
-LOG_DIR = Path(__file__).parent.parent.parent / "logs"
-LOG_DIR.mkdir(exist_ok=True)
+LOG_DIR = _get_log_dir()
 
 # Log formatting
 CONSOLE_FORMAT = "%(asctime)s │ %(levelname)-7s │ %(name)s │ %(message)s"

@@ -40,6 +40,21 @@ PARTIAL_INTERVAL_SEC = 1.8      # how often to emit an in-progress partial
 # Map app language codes (en_us, zh_cn) to Whisper ISO codes (en, zh).
 _LANG_MAP = {"en_us": "en", "en": "en", "zh_cn": "zh", "zh": "zh"}
 
+# Known model names → local subdirectory under models/
+_MODEL_DIRS = {
+    "tiny":           "faster-whisper-tiny",
+    "tiny.en":        "faster-whisper-tiny.en",
+    "base":           "faster-whisper-base",
+    "base.en":        "faster-whisper-base.en",
+    "small":          "faster-whisper-small",
+    "small.en":       "faster-whisper-small.en",
+    "medium":         "faster-whisper-medium",
+    "medium.en":      "faster-whisper-medium.en",
+    "large-v3":       "faster-whisper-large-v3",
+    "large-v3-turbo": "faster-whisper-large-v3-turbo",
+    "turbo":          "faster-whisper-large-v3-turbo",
+}
+
 
 class WhisperASREngine(ASREngine):
     """Offline streaming-ish ASR using a local faster-whisper model."""
@@ -79,22 +94,69 @@ class WhisperASREngine(ASREngine):
         if self._running:
             return
 
-        logger.info(
-            "Loading Whisper model '%s' (device=%s, compute=%s) — first run downloads it...",
-            self._model_size, self._device, self._compute_type,
-        )
         try:
+            import os
+            from pathlib import Path
             from faster_whisper import WhisperModel
-            self._model = WhisperModel(
-                self._model_size,
-                device=self._device,
-                compute_type=self._compute_type,
-            )
+            from ..utils.resources import resolve_resource_dir, get_app_dir
+
+            # ── Resolve a *local directory* containing the model files ──
+            # If we find a directory that looks like a Whisper model (contains
+            # model.bin + config.json + tokenizer.json), we pass its absolute
+            # path directly to WhisperModel. faster-whisper's init detects
+            # os.path.isdir(model_size_or_path) and skips ALL network access
+            # (no huggingface_hub snapshots, no HF_HOME, no download_root).
+            model_path = None   # str → passed as model_size_or_path
+
+            # 1) <exe_dir>/models/<subdir>/  — the recommended deployment layout
+            models_parent = resolve_resource_dir("models")
+            if models_parent:
+                subdir_name = _MODEL_DIRS.get(self._model_size, f"faster-whisper-{self._model_size}")
+                candidate = models_parent / subdir_name
+                if candidate.is_dir() and (candidate / "model.bin").is_file():
+                    model_path = str(candidate)
+
+            # 2) <exe_dir>/models/  — flat layout (user dropped all files directly)
+            if not model_path and models_parent:
+                if (models_parent / "model.bin").is_file() and (models_parent / "config.json").is_file():
+                    model_path = str(models_parent)
+
+            # ── Load ─────────────────────────────────────────────────
+            if model_path:
+                logger.info(
+                    "Whisper model '%s' → local dir %s (offline, zero network)",
+                    self._model_size, model_path,
+                )
+                self._model = WhisperModel(
+                    model_path,                       # absolute dir → no download
+                    device=self._device,
+                    compute_type=self._compute_type,
+                )
+            else:
+                # Fallback: let faster-whisper's download_model handle it
+                # (requires network on first run).
+                download_root = (
+                    os.environ.get("HF_HOME")
+                    or str(Path(os.path.expanduser("~")) / ".cache" / "huggingface")
+                )
+                logger.info(
+                    "Whisper model '%s' not found locally, using HF cache: %s",
+                    self._model_size, download_root,
+                )
+                self._model = WhisperModel(
+                    self._model_size,
+                    device=self._device,
+                    compute_type=self._compute_type,
+                    download_root=download_root,
+                )
+
         except Exception as e:
             msg = (
                 f"Failed to load Whisper model: {e}\n"
-                "First run needs internet to download the model. "
-                "Check the connection, or set a smaller model in Settings (e.g. 'base')."
+                "To run fully offline: place the model files in\n"
+                f"  <app>/models/faster-whisper-{self._model_size}/\n"
+                "Required files: model.bin, config.json, tokenizer.json, vocabulary.*\n"
+                "Or allow internet on first run for automatic download."
             )
             logger.error(msg)
             if self._on_error:
