@@ -11,6 +11,7 @@ from PyQt6.QtCore import QThread, pyqtSignal
 from ..pipeline.orchestrator import PipelineOrchestrator, PipelineState
 from ..audio.capture import AudioSource
 from ..correction.segment_store import Segment
+from ..correction.merger import CorrectionEvent
 
 
 class PipelineWorker(QThread):
@@ -22,6 +23,7 @@ class PipelineWorker(QThread):
     partial_zh = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
     status_update = pyqtSignal(dict)
+    correction_applied = pyqtSignal(object)  # CorrectionEvent
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -39,6 +41,7 @@ class PipelineWorker(QThread):
             on_segment=self._on_segment,
             on_partial_en=lambda t: self.partial_en.emit(t),
             on_partial_zh=lambda t: self.partial_zh.emit(t),
+            on_correction=lambda e: self.correction_applied.emit(e),
             on_error=lambda e: self.error_occurred.emit(e),
             on_status=self._on_status,
         )

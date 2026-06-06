@@ -214,6 +214,7 @@ class MainWindow(QMainWindow):
         self._pipeline_worker.segment_received.connect(self._on_segment_received)
         self._pipeline_worker.partial_en.connect(self._on_partial_en)
         self._pipeline_worker.partial_zh.connect(self._on_partial_zh)
+        self._pipeline_worker.correction_applied.connect(self._on_correction)
         self._pipeline_worker.error_occurred.connect(self._on_error)
         self._pipeline_worker.status_update.connect(self._on_status_update)
         self._pipeline_worker.start()

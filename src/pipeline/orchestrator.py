@@ -348,13 +348,19 @@ class PipelineOrchestrator:
             # Use context from recent segments
             context = self._build_context()
 
-            # Streaming translation
+            # Streaming translation — emit partial_zh live so the subtitle
+            # overlay shows text token-by-token instead of waiting for the
+            # full translation to complete.
             zh_tokens = []
             async for token in self.translation_engine.translate_streaming(
                 segment.en_text, context=context
             ):
                 zh_tokens.append(token)
                 self.sentence_accumulator.add_token(token)
+                # Push partial translation to the GUI in real time
+                if self._on_partial_zh:
+                    full_far = "".join(zh_tokens)
+                    self._on_partial_zh(full_far)
 
             segment.zh_text = "".join(zh_tokens).strip()
             latency_tracker.end("translation")
