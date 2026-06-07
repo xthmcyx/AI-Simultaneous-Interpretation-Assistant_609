@@ -213,7 +213,17 @@ class AudioCapture:
         logger.info("Audio capture started (source=%s)", self.source.value)
 
     def stop(self):
+        # Signal the read loop to exit, then wait for the capture thread to
+        # finish. The thread closes the stream itself (in _capture_loop's
+        # finally), so we never close it from another thread while a blocking
+        # read is in flight — that avoids a teardown race / crash.
         self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+
+        # Safety net: if the thread didn't close the stream (e.g. join timed
+        # out), close it here.
         if self._stream:
             try:
                 self._stream.stop_stream()
@@ -221,9 +231,6 @@ class AudioCapture:
             except Exception as e:
                 logger.warning("Error closing stream: %s", e)
             self._stream = None
-
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
 
         logger.info("Audio capture stopped")
 
@@ -353,17 +360,24 @@ class AudioCapture:
 
             rate_penalty = abs(default_rate - SAMPLE_RATE) / SAMPLE_RATE
             ch_bonus = -0.01 * max(0, max_ch - 1)
-            score = host_base + rate_penalty + ch_bonus
+
+            # Penalize Bluetooth mics (AirPods etc.): when used as input, macOS
+            # switches them to the Hands-Free profile — 16kHz telephone-quality
+            # audio that badly hurts ASR accuracy. Prefer the built-in mic.
+            # (Still selectable manually from the toolbar dropdown.)
+            nm = name.lower()
+            bt_penalty = 3.0 if any(
+                k in nm for k in ("airpods", "bluetooth", "hands-free", "handsfree")
+            ) else 0.0
+
+            score = host_base + rate_penalty + ch_bonus + bt_penalty
             candidates.append((score, i, max_ch, name))
 
         candidates.sort(key=lambda x: x[0])
         return candidates
 
-    def _audio_callback(self, in_data, frame_count, time_info, status):
-        """PyAudio stream callback — called from audio thread."""
-        if status:
-            logger.debug("Audio callback status flags: %s", status)
-
+    def _process_chunk(self, in_data):
+        """Process one captured audio chunk (called from our own read thread)."""
         if in_data and self._running:
             # Convert int16 → float32
             audio_i16 = np.frombuffer(in_data, dtype=np.int16)
@@ -428,8 +442,6 @@ class AudioCapture:
                 # Audio returned — reset warning so we can alert again later
                 self._silence_warning_emitted = False
 
-        return (None, pyaudio.paContinue)
-
     def _capture_loop(self):
         """Main capture loop — runs in background thread."""
         pa = None
@@ -464,9 +476,21 @@ class AudioCapture:
                 device_index, name, self._actual_channels, self._effective_rate,
             )
 
-            # Block while running
-            while self._running and self._stream and self._stream.is_active():
-                time.sleep(0.1)
+            # Actively pull audio on THIS thread (blocking read). Each read
+            # returns ~64ms of audio, so we re-check self._running frequently
+            # and shut down promptly without CoreAudio calling into Python.
+            while self._running and self._stream is not None:
+                try:
+                    data = self._stream.read(
+                        CHUNK_SIZE, exception_on_overflow=False
+                    )
+                except Exception as e:
+                    if not self._running:
+                        break
+                    logger.debug("Audio read error (continuing): %s", e)
+                    continue
+                if data:
+                    self._process_chunk(data)
 
         except Exception as e:
             msg = f"Audio error: {e}"
@@ -487,6 +511,11 @@ class AudioCapture:
             "Opening stream: device=[%d] %s, ch=%d, rate=%d, format=int16",
             device_index, name, channels, self._effective_rate,
         )
+        # Blocking mode (NO stream_callback): we pull audio ourselves from a
+        # plain Python thread via stream.read(). Callback mode lets CoreAudio's
+        # realtime IO thread call back into Python and take the GIL, which
+        # crashes with SIGTRAP on macOS when that thread is torn down (e.g.
+        # AirPods switching to 16kHz comms mode). Blocking mode avoids it.
         self._stream = pa.open(
             format=FORMAT,
             channels=channels,
@@ -494,7 +523,6 @@ class AudioCapture:
             input=True,
             input_device_index=device_index,
             frames_per_buffer=CHUNK_SIZE,
-            stream_callback=self._audio_callback,
         )
 
     def _close_stream(self):

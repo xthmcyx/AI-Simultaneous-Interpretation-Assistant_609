@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from ..config import config
+from .styles import get_theme
 
 # User config file path (separate from default config so it survives updates)
 USER_CONFIG_PATH = Path(os.path.expanduser("~")) / ".ai_sia_config.yaml"
@@ -22,9 +23,10 @@ def _form_label(text: str) -> str:
     """Return a colored label string for QFormLayout.
 
     QSS on QLabel doesn't always propagate inside QFormLayout addRow(),
-    so we use a rich-text span to force the accent color.
+    so we use a rich-text span to force a readable, theme-aware color.
     """
-    return f'<span style="color:#7ec8e3;font-weight:bold;">{text}</span>'
+    t = get_theme(config.get("gui.theme", "light") == "dark")
+    return f'<span style="color:{t["text_primary"]};font-weight:bold;">{text}</span>'
 
 
 class SettingsDialog(QDialog):
@@ -45,66 +47,82 @@ class SettingsDialog(QDialog):
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
 
-        # ── Fix: make QFormLayout row labels visible ──────────
+        # ── Theme-aware dialog styling ────────────────────────
         # QSS color inheritance fails for labels inside QFormLayout on some
-        # PyQt6/Windows combinations. We force it with a bright accent color.
-        self.setStyleSheet("""
-            QLabel {
-                color: #7ec8e3;
+        # PyQt6 builds, so we set explicit colors from the active theme.
+        t = get_theme(self._is_dark)
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {t['bg_primary']};
+            }}
+            QLabel {{
+                color: {t['text_primary']};
                 font-weight: bold;
-            }
-            QGroupBox::title {
-                color: #7ec8e3;
+            }}
+            QGroupBox::title {{
+                color: {t['text_primary']};
                 font-weight: bold;
-            }
-            QLineEdit {
-                color: #ffffff;
-                background-color: #2a2a40;
-                border: 1px solid #4a4a6a;
-                border-radius: 4px;
-                padding: 6px 10px;
-            }
-            QLineEdit::placeholder {
-                color: #8888aa;
-            }
-            QComboBox {
-                color: #ffffff;
-                background-color: #2a2a40;
-                border: 1px solid #4a4a6a;
-                border-radius: 4px;
-                padding: 5px 10px;
-            }
-            QCheckBox {
-                color: #ffffff;
-            }
-            QTabWidget::pane {
-                background-color: #1a1a2e;
-                border: 1px solid #3a3a5a;
-            }
-            QTabBar::tab {
-                background-color: #16213e;
-                color: #c8c8d4;
+            }}
+            QLineEdit {{
+                color: {t['text_primary']};
+                background-color: {t['bg_secondary']};
+                border: 1px solid {t['border']};
+                border-radius: 10px;
+                padding: 8px 12px;
+            }}
+            QLineEdit:focus {{
+                border-color: {t['accent']};
+            }}
+            QLineEdit::placeholder {{
+                color: {t['text_secondary']};
+            }}
+            QComboBox {{
+                color: {t['text_primary']};
+                background-color: {t['bg_secondary']};
+                border: 1px solid {t['border']};
+                border-radius: 10px;
+                padding: 6px 12px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {t['bg_secondary']};
+                color: {t['text_primary']};
+                selection-background-color: {t['accent']};
+            }}
+            QCheckBox {{
+                color: {t['text_primary']};
+            }}
+            QTabWidget::pane {{
+                background-color: {t['bg_primary']};
+                border: 1px solid {t['border']};
+                border-radius: 12px;
+            }}
+            QTabBar::tab {{
+                background-color: {t['bg_tertiary']};
+                color: {t['text_secondary']};
                 padding: 8px 16px;
-                border: 1px solid #3a3a5a;
-            }
-            QTabBar::tab:selected {
-                background-color: #1a1a2e;
-                color: #7ec8e3;
-            }
-            QTabBar::tab:hover {
-                color: #ffffff;
-            }
-            QGroupBox {
-                color: #7ec8e3;
-                border: 1px solid #3a3a5a;
-                border-radius: 6px;
+                border: 1px solid {t['border']};
+                border-top-left-radius: 10px;
+                border-top-right-radius: 10px;
+                margin-right: 2px;
+            }}
+            QTabBar::tab:selected {{
+                background-color: {t['bg_secondary']};
+                color: {t['accent']};
+            }}
+            QTabBar::tab:hover {{
+                color: {t['text_primary']};
+            }}
+            QGroupBox {{
+                color: {t['text_primary']};
+                border: 1px solid {t['border']};
+                border-radius: 14px;
                 margin-top: 12px;
                 padding-top: 16px;
-            }
-            QScrollArea {
+            }}
+            QScrollArea {{
                 border: none;
                 background: transparent;
-            }
+            }}
         """)
 
         # Tabs
@@ -272,6 +290,28 @@ class SettingsDialog(QDialog):
         self.asr_language_combo.setCurrentText("en_us")
         layout.addRow(_form_label("ASR Language:"), self.asr_language_combo)
 
+        # Whisper local model size (only used when ASR Engine = whisper)
+        self.whisper_model_combo = QComboBox()
+        self.whisper_model_combo.addItems([
+            "tiny", "base", "small", "medium", "large-v3",
+        ])
+        self.whisper_model_combo.setCurrentText("base")
+        self.whisper_model_combo.setToolTip(
+            "本地 Whisper 模型大小。越大越准但越慢。\n"
+            "CPU 上推荐 base；卡顿明显可选 tiny。\n"
+            "（仅当 ASR Engine 选 whisper 时生效；切换大小首次运行会下载模型）"
+        )
+        layout.addRow(_form_label("Whisper Model:"), self.whisper_model_combo)
+
+        # Low-latency mode: shorter pauses end a sentence sooner so translation
+        # streams out sentence-by-sentence instead of waiting for a long pause.
+        self.low_latency_checkbox = QCheckBox("低延迟模式（说一句翻一句，停顿更短即出）")
+        self.low_latency_checkbox.setToolTip(
+            "开启：更短的停顿即判定一句结束，逐句快速输出（默认推荐）。\n"
+            "关闭：等待更长停顿，断句更稳、更准，但延迟更高。"
+        )
+        layout.addRow(_form_label("低延迟:"), self.low_latency_checkbox)
+
         return tab
 
     def _create_tts_tab(self) -> QWidget:
@@ -327,6 +367,13 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self.asr_engine_combo.setCurrentIndex(idx)
 
+        # Whisper model size + low-latency mode
+        self.whisper_model_combo.setCurrentText(
+            str(config.get("asr.whisper.model_size", "base"))
+        )
+        low_latency = str(config.get("asr.low_latency_mode", True)).lower() == "true"
+        self.low_latency_checkbox.setChecked(low_latency)
+
         tts_enabled = str(config.get("tts.enabled", "false")).lower() == "true"
         self.tts_enabled_checkbox.setChecked(tts_enabled)
 
@@ -366,6 +413,10 @@ class SettingsDialog(QDialog):
             "asr": {
                 "engine": self.asr_engine_combo.currentText(),
                 "language": self.asr_language_combo.currentText(),
+                "low_latency_mode": self.low_latency_checkbox.isChecked(),
+                "whisper": {
+                    "model_size": self.whisper_model_combo.currentText(),
+                },
                 "iflytek": {
                     "app_id": self.iflytek_app_id_input.text(),
                     "api_key": self.iflytek_api_key_input.text(),
@@ -387,11 +438,16 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Save Failed", f"Could not write config:\n{e}")
             return
 
-        # Also update in-memory config for immediate use without restart
-        config._config["api"] = data["api"]
-        config._config["translation"] = data["translation"]
-        config._config["asr"] = data["asr"]
-        config._config["tts"] = data["tts"]
+        # Also update in-memory config for immediate use without restart.
+        # Merge (not replace) so nested keys we didn't edit here — e.g.
+        # asr.iflytek.ws_url, asr.whisper.compute_type — survive.
+        from ..config import _merge_dicts
+        for section in ("api", "translation", "asr", "tts"):
+            existing = config._config.get(section, {})
+            if isinstance(existing, dict):
+                config._config[section] = _merge_dicts(existing, data[section])
+            else:
+                config._config[section] = data[section]
 
         QMessageBox.information(
             self, "Saved",

@@ -11,15 +11,23 @@ audio:
 asr:
   engine: whisper               # ASR engine: whisper (local, no key) | iflytek | sapi | voice_typing
   language: en_us               # Source language: en_us (English), zh_cn (Chinese)
+  low_latency_mode: true        # Low-latency mode: shorter pauses end a sentence sooner (toggle in Settings → 音频设置)
   whisper:
-    model_size: small           # tiny | base | small | medium | large-v3 (bigger = more accurate, slower)
+    model_size: base            # tiny | base | small | medium | large-v3 (bigger = more accurate, slower). "base" balances speed/accuracy on CPU; use "tiny" for even less lag.
     device: cpu                 # cpu (Apple Silicon has no CUDA)
     compute_type: int8          # int8 (fast, low memory) | float32 (more accurate)
+    partial_enabled: true       # set false to disable live preview entirely for maximum throughput
+    # Endpointing (eos_silence_sec / max_utterance_sec / partial_interval_sec /
+    # partial_window_sec) and beam_size are driven by asr.low_latency_mode above
+    # (low-latency: beam 1 + short segments; balanced: beam 5 + longer segments).
+    # Add an explicit key here only to override the preset, e.g.:
+    #   beam_size: 5            # 1 = greedy/fast, 5 = accurate (default when low-latency off)
   iflytek:
     app_id: ""                  # iFlytek App ID (from console.xfyun.cn)
     api_key: ""                 # iFlytek API Key
     api_secret: ""              # iFlytek API Secret (required for IAT HMAC-SHA256 auth)
     ws_url: "wss://ws-api.xfyun.cn/v2/iat"  # IAT WebSocket endpoint
+    # vad_eos (end-of-sentence silence, ms) is driven by asr.low_latency_mode.
   voice_typing:
     poll_interval_ms: 300       # How often to check for new text (ms)
     pause_timeout_ms: 1500      # Pause duration before committing pending text (ms)
@@ -60,14 +68,15 @@ tts:
 # Correction settings
 correction:
   enabled: true
-  check_interval: 3        # Check every N new segments
+  check_interval: 3        # Run a correction pass only after N new segments arrive
+  poll_interval: 3.0       # How often (seconds) the background thread checks; raise to cut API load
   context_window: 8        # Max segments to include in correction context
   confidence_threshold: 0.7 # Minimum confidence to apply correction
 
 # GUI settings
 gui:
-  theme: dark
-  overlay_opacity: 0.85
+  theme: light                 # light = warm milky-cream healing theme; dark = original
+  overlay_opacity: 0.9
   overlay_font_size: 18
   overlay_position: bottom  # top, bottom, or custom
   max_history_segments: 20
@@ -75,6 +84,7 @@ gui:
     toggle_overlay: "Ctrl+Shift+H"
     toggle_tts: "Ctrl+Shift+T"
     pause_resume: "Ctrl+Shift+P"
+    toggle_low_latency: "Ctrl+Shift+L"
 
 # Logging
 logging:

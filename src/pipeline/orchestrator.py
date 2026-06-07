@@ -75,6 +75,9 @@ class PipelineOrchestrator:
         self.tts_queue: Optional[TTSOutputQueue] = None
         self._tts_enabled = config.tts_enabled
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        # Serializes per-segment translation so sentences stream out in order
+        # instead of multiple coroutines interleaving their partial output.
+        self._translation_lock: Optional[asyncio.Lock] = None
 
         # Correction
         self.segment_store = SegmentStore(max_segments=config.get("correction.context_window", 8))
@@ -354,27 +357,39 @@ class PipelineOrchestrator:
     # ── Translation ─────────────────────────────────────────────
 
     async def _translate_segment(self, segment: Segment):
-        """Asynchronously translate a segment."""
+        """Asynchronously translate a segment.
+
+        Translations are serialized by a lock so that, when several segments
+        finalize close together, their streamed output appears in the right
+        order one sentence at a time instead of interleaving on screen.
+        """
         try:
             # Use context from recent segments
             context = self._build_context()
 
-            # Streaming translation — emit partial_zh live so the subtitle
-            # overlay shows text token-by-token instead of waiting for the
-            # full translation to complete.
-            zh_tokens = []
-            async for token in self.translation_engine.translate_streaming(
-                segment.en_text, context=context
-            ):
-                zh_tokens.append(token)
-                self.sentence_accumulator.add_token(token)
-                # Push partial translation to the GUI in real time
-                if self._on_partial_zh:
-                    full_far = "".join(zh_tokens)
-                    self._on_partial_zh(full_far)
+            lock = self._translation_lock
+            if lock is not None:
+                await lock.acquire()
+            try:
+                # Streaming translation — emit partial_zh live so the subtitle
+                # overlay shows text token-by-token instead of waiting for the
+                # full translation to complete.
+                zh_tokens = []
+                async for token in self.translation_engine.translate_streaming(
+                    segment.en_text, context=context
+                ):
+                    zh_tokens.append(token)
+                    self.sentence_accumulator.add_token(token)
+                    # Push partial translation to the GUI in real time
+                    if self._on_partial_zh:
+                        full_far = "".join(zh_tokens)
+                        self._on_partial_zh(full_far)
 
-            segment.zh_text = "".join(zh_tokens).strip()
-            latency_tracker.end("translation")
+                segment.zh_text = "".join(zh_tokens).strip()
+                latency_tracker.end("translation")
+            finally:
+                if lock is not None:
+                    lock.release()
 
         except Exception as e:
             logger.error("Translation failed for segment %d: %s", segment.id, e)
@@ -470,6 +485,8 @@ class PipelineOrchestrator:
         def loop_body():
             self._event_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._event_loop)
+            # Created inside the loop thread so it binds to this event loop.
+            self._translation_lock = asyncio.Lock()
             # Register the sentence accumulator for TTS
             self.sentence_accumulator.set_sentence_callback(
                 self._on_sentence_complete
@@ -507,6 +524,8 @@ class PipelineOrchestrator:
 
     def _start_correction_thread(self):
         """Start the periodic correction check thread."""
+        poll_interval = float(config.get("correction.poll_interval", 3.0))
+
         def correction_loop():
             while self.state in (PipelineState.RUNNING, PipelineState.STARTING):
                 try:
@@ -517,7 +536,7 @@ class PipelineOrchestrator:
                         )
                 except Exception as e:
                     logger.error("Correction thread error: %s", e)
-                time.sleep(3.0)  # Check every 3 seconds
+                time.sleep(poll_interval)  # how often to poll for a correction pass
 
         self._correction_thread = threading.Thread(
             target=correction_loop, daemon=True
@@ -573,6 +592,19 @@ class PipelineOrchestrator:
         if not self._tts_enabled and self.tts_engine:
             self.tts_engine.stop()
         return self._tts_enabled
+
+    def set_low_latency(self, enabled: bool) -> bool:
+        """Apply low-latency endpointing to the running ASR engine, if any.
+
+        Takes effect immediately for the local Whisper engine; cloud engines
+        (iFlytek) apply it on their next session. Returns the new state.
+        """
+        if self.streaming_asr and hasattr(self.streaming_asr, "apply_low_latency"):
+            try:
+                self.streaming_asr.apply_low_latency(enabled)
+            except Exception as e:
+                logger.warning("Failed to apply low-latency mode: %s", e)
+        return enabled
 
     def toggle_correction(self) -> bool:
         """Toggle correction on/off. Returns new state."""

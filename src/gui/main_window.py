@@ -19,7 +19,7 @@ from .control_panel import ControlPanel
 from .subtitle_overlay import SubtitleOverlay
 from .settings_dialog import SettingsDialog
 from .workers import PipelineWorker, StatusPollingWorker
-from .styles import get_main_stylesheet, get_theme
+from .styles import get_main_stylesheet, get_theme, make_card
 
 from ..pipeline.orchestrator import PipelineState
 from ..audio.capture import AudioSource
@@ -63,8 +63,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
-        root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
 
         # ═══════════════════════════════════════════════════
         # SECTION 0 — Toolbar (top)
@@ -73,45 +73,45 @@ class MainWindow(QMainWindow):
         self._connect_control_signals()
         root.addWidget(self.control_panel)
 
-        # thin separator
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("QFrame { color: #3a3a5a; }")
-        sep.setFixedHeight(1)
-        root.addWidget(sep)
+        t = get_theme(self._is_dark)
 
         # ═══════════════════════════════════════════════════
-        # SECTION 1 — Live text (EN → ZH)
+        # SECTION 1 — Live subtitle card (EN → ZH)
         # ═══════════════════════════════════════════════════
         self.en_label = QLabel("")
         self.en_label.setWordWrap(True)
-        self.en_label.setStyleSheet("""
-            QLabel {
-                color: #c8c8d4;
+        self.en_label.setStyleSheet(f"""
+            QLabel {{
+                color: {t['text_secondary']};
                 font-size: 18px;
                 font-style: italic;
-                padding: 8px 12px 4px 12px;
                 border: none;
-            }
+                background: transparent;
+            }}
         """)
         self.en_label.setMinimumHeight(30)
 
         self.zh_label = QLabel("点击 ▶ 开始翻译...")
         self.zh_label.setWordWrap(True)
-        self.zh_label.setStyleSheet("""
-            QLabel {
-                color: #ffffff;
+        self.zh_label.setStyleSheet(f"""
+            QLabel {{
+                color: {t['text_primary']};
                 font-size: 24px;
                 font-weight: bold;
-                padding: 4px 12px 8px 12px;
                 border: none;
-            }
+                background: transparent;
+            }}
         """)
         self.zh_label.setMinimumHeight(40)
 
-        root.addWidget(self.en_label)
-        root.addWidget(self.zh_label)
-        root.addStretch(1)
+        subtitle_card = make_card(self._is_dark)
+        subtitle_cv = QVBoxLayout(subtitle_card)
+        subtitle_cv.setContentsMargins(18, 14, 18, 14)
+        subtitle_cv.setSpacing(6)
+        subtitle_cv.addWidget(self.en_label)
+        subtitle_cv.addWidget(self.zh_label)
+        subtitle_cv.addStretch(1)
+        root.addWidget(subtitle_card, 1)
 
     def _connect_control_signals(self):
         cp = self.control_panel
@@ -122,6 +122,11 @@ class MainWindow(QMainWindow):
         cp.settings_clicked.connect(self._on_settings)
         cp.tts_toggled.connect(self._on_tts_toggle)
         cp.correction_toggled.connect(self._on_correction_toggle)
+        cp.low_latency_toggled.connect(self._on_low_latency_toggle)
+        # Reflect the persisted low-latency setting on the button at startup.
+        cp.low_latency_btn.setChecked(
+            str(config.get("asr.low_latency_mode", True)).lower() == "true"
+        )
         cp.source_changed.connect(self._on_source_change)
         cp.input_device_changed.connect(self._on_input_device_changed)
         cp.output_device_changed.connect(self._on_output_device_changed)
@@ -150,6 +155,16 @@ class MainWindow(QMainWindow):
         )
         pause_resume.activated.connect(self._on_pause)
 
+        toggle_low_latency = QShortcut(
+            QKeySequence(config.get("gui.hotkeys.toggle_low_latency", "Ctrl+Shift+L")),
+            self,
+        )
+        toggle_low_latency.activated.connect(
+            lambda: self._on_low_latency_toggle(
+                not self.control_panel.low_latency_btn.isChecked()
+            )
+        )
+
     # ── System Tray ───────────────────────────────────────────
 
     def _setup_tray(self):
@@ -163,7 +178,7 @@ class MainWindow(QMainWindow):
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor("#e94560"))
+        painter.setBrush(QColor(get_theme(self._is_dark)["accent"]))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(4, 4, 24, 24)
         painter.setPen(QColor("white"))
@@ -383,6 +398,37 @@ class MainWindow(QMainWindow):
         if self._pipeline_worker:
             self._pipeline_worker.toggle_correction()
         self.control_panel.correction_btn.setChecked(enabled)
+
+    def _on_low_latency_toggle(self, enabled: bool):
+        """Toggle low-latency endpointing: live on a running pipeline + persisted."""
+        self.control_panel.low_latency_btn.setChecked(enabled)
+        # Apply live to a running pipeline (Whisper takes effect immediately).
+        if self._pipeline_worker:
+            self._pipeline_worker.set_low_latency(enabled)
+        # Persist so it survives restart and is picked up at next pipeline start.
+        config._config.setdefault("asr", {})["low_latency_mode"] = enabled
+        self._persist_low_latency(enabled)
+        label = "低延迟模式：开（说一句翻一句）" if enabled else "低延迟模式：关（更稳更准）"
+        self.control_panel.status_label.setText(label)
+
+    def _persist_low_latency(self, enabled: bool):
+        """Write asr.low_latency_mode to the user config file."""
+        import yaml
+        from pathlib import Path
+        user_path = Path.home() / ".ai_sia_config.yaml"
+        data = {}
+        if user_path.exists():
+            try:
+                with open(user_path, "r", encoding="utf-8") as f:
+                    data = yaml.safe_load(f) or {}
+            except Exception:
+                pass
+        data.setdefault("asr", {})["low_latency_mode"] = enabled
+        try:
+            with open(user_path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(data, f, allow_unicode=True, default_flow_style=False)
+        except Exception as e:
+            logger.warning("Could not persist low-latency setting: %s", e)
 
     def _on_source_change(self, source: AudioSource):
         if self._pipeline_worker:

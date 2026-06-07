@@ -73,6 +73,9 @@ class PipelineWorker(QThread):
     def toggle_correction(self) -> bool:
         return self.orchestrator.toggle_correction()
 
+    def set_low_latency(self, enabled: bool) -> bool:
+        return self.orchestrator.set_low_latency(enabled)
+
     def _on_segment(self, segment: Segment):
         self.segment_received.emit(segment)
 

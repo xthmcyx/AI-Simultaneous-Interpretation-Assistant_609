@@ -124,6 +124,16 @@ class IFlytekRTASREngine(ASREngine):
         self._language = language
         self._ws_url = ws_url
 
+        # VAD end-of-sentence silence (ms). Lower = finalize sentences sooner so
+        # translation fires per sentence. Driven by the low-latency toggle
+        # (asr.low_latency_mode); asr.iflytek.vad_eos overrides it explicitly.
+        try:
+            from ..config import config as _cfg
+            low_latency = str(_cfg.get("asr.low_latency_mode", True)).lower() == "true"
+            self._vad_eos = int(_cfg.get("asr.iflytek.vad_eos", 1200 if low_latency else 2500))
+        except Exception:
+            self._vad_eos = 1200
+
         # Internal state
         self._ws = None
         self._ws_thread: Optional[threading.Thread] = None
@@ -161,6 +171,16 @@ class IFlytekRTASREngine(ASREngine):
     def set_error_callback(self, callback: Callable[[str], None]):
         """Set a callback for non-fatal errors (e.g. reconnect events)."""
         self._on_error = callback
+
+    def apply_low_latency(self, enabled: bool):
+        """Switch the VAD end-of-sentence silence preset.
+
+        Note: vad_eos is sent in the per-session first frame, so this takes
+        effect on the next session (reconnect), not the current one.
+        """
+        self._vad_eos = 1200 if enabled else 2500
+        logger.info("iFlytek low-latency mode %s (vad_eos=%dms, applies next session)",
+                    "ON" if enabled else "OFF", self._vad_eos)
 
     # ── Lifecycle ──────────────────────────────────────────────────
 
@@ -567,7 +587,7 @@ class IFlytekRTASREngine(ASREngine):
                         "domain": "iat",
                         "accent": "mandarin",
                         "ptt": 1,           # enable punctuation
-                        "vad_eos": 3000,     # VAD silence timeout (ms)
+                        "vad_eos": self._vad_eos,  # VAD end-of-sentence silence (ms)
                     },
                     "data": {
                         "status": 0,         # 0 = first frame

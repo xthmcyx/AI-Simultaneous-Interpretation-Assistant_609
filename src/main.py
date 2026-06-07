@@ -28,6 +28,11 @@ def _ensure_hf_path():
                3. D:/E: common caches      ← moved off C: for space
                4. default ~/.cache/huggingface
     """
+    # Use a fast HuggingFace mirror for downloads if the user hasn't chosen one.
+    # The official hub is slow/unreachable in some regions (e.g. behind the GFW),
+    # which otherwise makes the first Whisper model download time out.
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+
     if os.environ.get("HF_HOME"):
         return
 

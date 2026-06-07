@@ -30,12 +30,21 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 
-# Endpointing parameters (tuned for lecture/talk speech)
+# Endpointing parameters (tuned for low-latency, sentence-by-sentence output).
+# These are defaults; each can be overridden via config (asr.whisper.*).
 SILENCE_RMS_THRESHOLD = 0.012   # below this a chunk is treated as silence
-EOS_SILENCE_SEC = 0.8           # trailing silence that ends an utterance
-MIN_UTTERANCE_SEC = 0.5         # ignore utterances shorter than this
-MAX_UTTERANCE_SEC = 10.0        # force a flush so long speech still emits
-PARTIAL_INTERVAL_SEC = 1.8      # how often to emit an in-progress partial
+EOS_SILENCE_SEC = 0.5           # trailing silence that ends an utterance (shorter = snappier per-sentence)
+MIN_UTTERANCE_SEC = 0.4         # ignore utterances shorter than this
+MAX_UTTERANCE_SEC = 5.0         # force a flush so long continuous speech still emits sentence-sized chunks
+PARTIAL_INTERVAL_SEC = 1.2      # how often to emit an in-progress partial
+PARTIAL_WINDOW_SEC = 4.0        # only transcribe the most recent N seconds for partials (bounds CPU cost)
+
+# Presets selected by the "低延迟模式 / low-latency mode" toggle.
+# (eos_silence_sec, max_utterance_sec, partial_interval_sec, partial_window_sec, beam_size)
+# Low-latency = greedy decode (beam 1) + short segments → fast.
+# Balanced     = beam search (beam 5) + longer segments → more accurate.
+_LOW_LATENCY_PRESET = (0.5, 5.0, 1.2, 4.0, 1)
+_BALANCED_PRESET = (0.8, 8.0, 1.8, 6.0, 5)
 
 # Map app language codes (en_us, zh_cn) to Whisper ISO codes (en, zh).
 _LANG_MAP = {"en_us": "en", "en": "en", "zh_cn": "zh", "zh": "zh"}
@@ -75,6 +84,29 @@ class WhisperASREngine(ASREngine):
             (language.split("_")[0] if language else None),
         )
 
+        # Endpointing tunables. The "低延迟模式 / low-latency mode" toggle
+        # (asr.low_latency_mode) selects a preset; an explicit asr.whisper.*
+        # key still overrides the preset for power users.
+        try:
+            from ..config import config as _cfg
+            low_latency = str(_cfg.get("asr.low_latency_mode", True)).lower() == "true"
+            eos_d, max_d, pint_d, pwin_d, beam_d = (
+                _LOW_LATENCY_PRESET if low_latency else _BALANCED_PRESET
+            )
+            self._eos_silence = float(_cfg.get("asr.whisper.eos_silence_sec", eos_d))
+            self._max_utterance = float(_cfg.get("asr.whisper.max_utterance_sec", max_d))
+            self._partial_interval = float(_cfg.get("asr.whisper.partial_interval_sec", pint_d))
+            self._partial_window = float(_cfg.get("asr.whisper.partial_window_sec", pwin_d))
+            self._partial_enabled = str(_cfg.get("asr.whisper.partial_enabled", True)).lower() == "true"
+            self._beam_size = int(_cfg.get("asr.whisper.beam_size", beam_d))
+        except Exception:
+            self._eos_silence = EOS_SILENCE_SEC
+            self._max_utterance = MAX_UTTERANCE_SEC
+            self._partial_interval = PARTIAL_INTERVAL_SEC
+            self._partial_window = PARTIAL_WINDOW_SEC
+            self._partial_enabled = True
+            self._beam_size = 5
+
         self._model = None
         self._audio_queue: "queue.Queue[np.ndarray]" = queue.Queue()
         self._worker: Optional[threading.Thread] = None
@@ -87,6 +119,19 @@ class WhisperASREngine(ASREngine):
 
     def set_error_callback(self, callback: Callable[[str], None]):
         self._on_error = callback
+
+    def apply_low_latency(self, enabled: bool):
+        """Switch endpointing between low-latency and balanced presets live.
+
+        The worker loop reads these attributes every iteration, so the change
+        takes effect immediately without restarting the engine.
+        """
+        (self._eos_silence, self._max_utterance,
+         self._partial_interval, self._partial_window, self._beam_size) = (
+            _LOW_LATENCY_PRESET if enabled else _BALANCED_PRESET
+        )
+        logger.info("Whisper low-latency mode %s (beam_size=%d)",
+                    "ON" if enabled else "OFF", self._beam_size)
 
     # ── Lifecycle ───────────────────────────────────────────────────
 
@@ -133,22 +178,41 @@ class WhisperASREngine(ASREngine):
                     compute_type=self._compute_type,
                 )
             else:
-                # Fallback: let faster-whisper's download_model handle it
-                # (requires network on first run).
                 download_root = (
                     os.environ.get("HF_HOME")
                     or str(Path(os.path.expanduser("~")) / ".cache" / "huggingface")
                 )
-                logger.info(
-                    "Whisper model '%s' not found locally, using HF cache: %s",
-                    self._model_size, download_root,
-                )
-                self._model = WhisperModel(
-                    self._model_size,
-                    device=self._device,
-                    compute_type=self._compute_type,
-                    download_root=download_root,
-                )
+                # Try an OFFLINE load from the HF cache FIRST. Otherwise
+                # huggingface_hub pings the Hub to check for a newer revision,
+                # which can hang for a long time on a slow / blocked network
+                # (e.g. behind the GFW) even when the model is fully cached —
+                # the model then never finishes loading and ASR stays silent.
+                self._model = None
+                try:
+                    logger.info(
+                        "Loading Whisper '%s' from local cache (offline, no network)…",
+                        self._model_size,
+                    )
+                    self._model = WhisperModel(
+                        self._model_size,
+                        device=self._device,
+                        compute_type=self._compute_type,
+                        download_root=download_root,
+                        local_files_only=True,   # cache only — never touch the network
+                    )
+                    logger.info("Whisper '%s' loaded from cache (no download)", self._model_size)
+                except Exception as cache_miss:
+                    # Not cached yet — fall back to a real (networked) download.
+                    logger.info(
+                        "Whisper '%s' not in cache (%s) — downloading from Hub…",
+                        self._model_size, cache_miss,
+                    )
+                    self._model = WhisperModel(
+                        self._model_size,
+                        device=self._device,
+                        compute_type=self._compute_type,
+                        download_root=download_root,
+                    )
 
         except Exception as e:
             msg = (
@@ -231,6 +295,7 @@ class WhisperASREngine(ASREngine):
             #    Keeping ingestion separate from the slow Whisper calls is what
             #    lets us detect end-of-speech promptly instead of falling behind.
             got_any = False
+            max_utt_samples = int(self._max_utterance * SAMPLE_RATE)
             while True:
                 try:
                     chunk = self._audio_queue.get_nowait()
@@ -248,6 +313,13 @@ class WhisperASREngine(ASREngine):
                     utterance.append(chunk)
                     utt_samples += len(chunk)
                     trailing_silence += len(chunk) / SAMPLE_RATE
+                # Stop draining once we've gathered a full max-length utterance —
+                # finalize it now and leave the rest in the queue. Without this,
+                # a model that can't keep up with realtime swallows the whole
+                # backlog into one ever-growing chunk, which makes it slower
+                # still (runaway latency). This bounds each chunk to max_utterance.
+                if has_speech and utt_samples >= max_utt_samples:
+                    break
 
             if not got_any:
                 # No new audio. If we're mid-utterance, count idle time as
@@ -259,9 +331,11 @@ class WhisperASREngine(ASREngine):
             utt_sec = utt_samples / SAMPLE_RATE
 
             # 2) Finalize on end-of-speech silence or max length (slow, but
-            #    only runs once per utterance).
+            #    only runs once per utterance). A short EOS silence + capped max
+            #    length keeps each finalized segment roughly one spoken sentence,
+            #    so translation fires sentence-by-sentence instead of per paragraph.
             if has_speech and utt_sec >= MIN_UTTERANCE_SEC and (
-                trailing_silence >= EOS_SILENCE_SEC or utt_sec >= MAX_UTTERANCE_SEC
+                trailing_silence >= self._eos_silence or utt_sec >= self._max_utterance
             ):
                 self._finalize(np.concatenate(utterance))
                 reset()
@@ -270,14 +344,21 @@ class WhisperASREngine(ASREngine):
 
             # 3) Emit an in-progress partial only when we've caught up with the
             #    incoming audio (queue empty), so partials never starve finals.
+            #    Only transcribe the most recent PARTIAL_WINDOW seconds — partials
+            #    are just a live preview, and re-transcribing the whole growing
+            #    utterance every interval is what caused the CPU to fall behind.
             now = time.perf_counter()
             if (
-                has_speech
+                self._partial_enabled
+                and has_speech
                 and utt_sec >= MIN_UTTERANCE_SEC
-                and (now - last_partial) >= PARTIAL_INTERVAL_SEC
+                and (now - last_partial) >= self._partial_interval
                 and self._audio_queue.empty()
             ):
-                text = self._transcribe(np.concatenate(utterance))
+                audio_full = np.concatenate(utterance)
+                window = int(self._partial_window * SAMPLE_RATE)
+                audio_part = audio_full[-window:] if len(audio_full) > window else audio_full
+                text = self._transcribe(audio_part, beam_size=1)  # fast preview
                 if text:
                     self._emit_partial(text)
                 last_partial = now
@@ -301,15 +382,19 @@ class WhisperASREngine(ASREngine):
         self._emit_segment(seg)
         logger.debug("Whisper final: %s", text[:80])
 
-    def _transcribe(self, audio: np.ndarray) -> str:
-        """Run the model on a float32 16kHz mono chunk; return joined text."""
+    def _transcribe(self, audio: np.ndarray, beam_size: Optional[int] = None) -> str:
+        """Run the model on a float32 16kHz mono chunk; return joined text.
+
+        beam_size: decoding beam width. Finals use self._beam_size (higher =
+        more accurate); throwaway partials pass 1 to stay fast.
+        """
         if self._model is None or len(audio) == 0:
             return ""
         try:
             segments, _info = self._model.transcribe(
                 audio,
                 language=self._language,
-                beam_size=1,                       # greedy — fastest
+                beam_size=beam_size or self._beam_size,
                 condition_on_previous_text=False,  # avoid runaway hallucination
                 no_speech_threshold=0.6,
                 vad_filter=False,                  # our energy VAD already gates
