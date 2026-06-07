@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 # ── Paths ──────────────────────────────────────────────────────
-ROOT = Path(SPECPATH).resolve().parent
+ROOT = Path(SPECPATH).resolve()
 SRC = ROOT / "src"
 
 # ── Determine if we bundle faster-whisper ──────────────────────

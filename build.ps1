@@ -419,9 +419,42 @@ $ZipPath = Join-Path $DistDir "$ZipName.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 
 try {
-    Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipPath -Force
-    $zipSize = [math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
-    Write-Host "  OK $ZipName.zip ($zipSize MB)" -ForegroundColor Green
+    # PowerShell Compress-Archive 对中文文件名编码有 bug（flag bit 11
+    # 被设置为 UTF-8，但实际存储的字节是系统 ANSI/GBK 编码），解压后在
+    # WinRAR / 文件资源管理器 / macOS / Linux 上均显示为乱码。
+    # 改用 Python zipfile 创建归档 — Python 3 的 zipfile 正确将文件名
+    # 编码为 UTF-8 并设置 flag bit 11，确保跨平台中文文件名完整。
+    $zipPy = Join-Path $env:TEMP "_sia_create_zip.py"
+    @'
+import zipfile, os, sys
+
+release_dir = sys.argv[1]
+zip_path = sys.argv[2]
+
+with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for root, dirs, files in os.walk(release_dir):
+        # Write directory entries first
+        for d in dirs:
+            full = os.path.join(root, d)
+            arcname = os.path.relpath(full, release_dir).replace('\\', '/') + '/'
+            zf.write(full, arcname)
+        for f in files:
+            full = os.path.join(root, f)
+            arcname = os.path.relpath(full, release_dir).replace('\\', '/')
+            zf.write(full, arcname)
+
+print('OK:' + zip_path)
+'@ | Out-File -FilePath $zipPy -Encoding UTF8 -Force
+
+    $zipResult = python $zipPy $ReleaseDir $ZipPath 2>&1
+    Remove-Item -Force $zipPy -ErrorAction SilentlyContinue
+
+    if ($zipResult -match "OK:") {
+        $zipSize = [math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
+        Write-Host "  OK $ZipName.zip ($zipSize MB) [UTF-8 中文文件名]" -ForegroundColor Green
+    } else {
+        throw "Python zip 创建失败: $zipResult"
+    }
 } catch {
     Write-Host "  ! 压缩失败: $_" -ForegroundColor Yellow
 }
