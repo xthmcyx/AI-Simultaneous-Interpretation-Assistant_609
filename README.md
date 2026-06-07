@@ -6,6 +6,86 @@
 
 </div>
 
+---
+
+## 🚀 快速上手（三分钟）
+
+> **给没有任何技术背景的用户** — 不需要安装 Python、不需要敲命令。
+
+### 第一步：下载并解压
+
+从 [Releases 页面](https://github.com/xthmcyx/AI-Simultaneous-Interpretation-Assistant_609/releases) 下载最新的 `.zip` 包，解压到任意目录（桌面、D 盘、U 盘均可）。
+
+> 如果没有现成的 Release 包，请找项目作者要一份。你也可以按照页面底部的 [构建说明](#-打包构建) 自己打一个包。
+
+### 第二步：获取翻译 API Key（必须，免费可用）
+
+翻译需要调用云端 AI，你需要一个 **API Key**。以下任选一个，都有免费额度：
+
+| 推荐排序 | 服务商 | 注册地址 | 免费额度 | 5 分钟能拿到吗？ |
+|----------|--------|----------|----------|:---:|
+| ⭐ 首选 | **DeepSeek** | [platform.deepseek.com](https://platform.deepseek.com) | 注册送 500 万 tokens | ✅ 是 |
+| ⭐ 备选 | **智谱 GLM** | [open.bigmodel.cn](https://open.bigmodel.cn) | 注册送免费额度 | ✅ 是 |
+|  | OpenAI | [platform.openai.com](https://platform.openai.com) | 新用户 $5 | 需绑卡 |
+|  | Anthropic | [console.anthropic.com](https://console.anthropic.com) | 无免费额度 | ❌ |
+
+**推荐注册 DeepSeek**（国内手机号即可，2 分钟搞定）：
+
+1. 打开 [platform.deepseek.com](https://platform.deepseek.com)，用手机号注册
+2. 登录后点击左侧「API Keys」→「创建 API Key」
+3. 复制那一串 `sk-` 开头的字符，备用
+
+### 第三步：启动程序
+
+1. 双击解压目录里的 **`AI同声传译助手.exe`**
+2. 如果是 Win11，可能会弹出"Windows 已保护你的电脑"——点击「更多信息」→「仍要运行」
+3. 程序启动后，点击 **⚙️ 设置** 按钮
+4. 在「DeepSeek」那一栏粘贴你的 API Key（`sk-...`）
+5. 点击「保存」
+
+### 第四步：开始使用
+
+1. 确认麦克风已插好（笔记本直接用内置麦克风）
+2. 点击 **▶ 开始** 按钮
+3. 播放一段英文演讲/视频，程序会自动识别并翻译
+4. 翻译结果显示在窗口里，同时桌面底部会出现**悬浮字幕条**
+
+### 常见问题（外行版）
+
+<details>
+<summary><b>Q: 点了开始按钮没反应？</b></summary>
+
+1. 确认已填入 API Key（设置 → DeepSeek 栏）
+2. 确认麦克风没有被其他程序占用
+3. 看看窗口底部状态栏有没有报错提示
+</details>
+
+<details>
+<summary><b>Q: 识别出英文了但翻译不出来？</b></summary>
+
+检查网络是否正常。翻译需要联网调用 AI API。
+</details>
+
+<details>
+<summary><b>Q: 悬浮字幕挡住了我视频的字幕？</b></summary>
+
+用鼠标拖拽字幕条到任意位置即可。
+</details>
+
+<details>
+<summary><b>Q: 电脑没有网还能用吗？</b></summary>
+
+语音识别（Whisper 引擎）和语音朗读（SAPI 引擎）可以离线工作，但**翻译功能需要联网**。
+</details>
+
+<details>
+<summary><b>Q: 软件打不开，弹出缺少 DLL 错误？</b></summary>
+
+确保解压了完整的 .zip 包所有文件，不要把 .exe 单独拖出来运行。
+</details>
+
+---
+
 ## ✨ 功能特性
 
 - **🎤 多引擎语音识别** — 4种 ASR 引擎可切换：
