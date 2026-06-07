@@ -21,6 +21,7 @@ from ..translation.llm_engine import LLMTranslationEngine
 from ..translation.engine import TranslationResult
 from ..translation.sentence_accumulator import SentenceAccumulator
 from ..tts.edge_tts_engine import EdgeTTSEngine
+from ..tts.sapi_tts_engine import SAPITTSEngine
 from ..tts.output_queue import TTSOutputQueue
 from ..correction.segment_store import SegmentStore, Segment
 from ..correction.corrector import ContextCorrector
@@ -197,9 +198,19 @@ class PipelineOrchestrator:
 
             # 4. Initialize TTS if enabled
             if self._tts_enabled:
-                self.tts_engine = EdgeTTSEngine(
-                    voice=config.tts_voice,
-                )
+                tts_type = config.tts_engine_type
+                if tts_type == "sapi":
+                    self.tts_engine = SAPITTSEngine(
+                        voice=config.tts_voice or "",
+                        rate=0,
+                        volume=100,
+                    )
+                    logger.info("TTS engine: SAPI (local, offline)")
+                else:
+                    self.tts_engine = EdgeTTSEngine(
+                        voice=config.tts_voice or "zh-CN-XiaoxiaoNeural",
+                    )
+                    logger.info("TTS engine: Edge TTS (online)")
                 self.tts_queue = TTSOutputQueue(self.tts_engine, max_queue_size=5)
                 self.tts_queue.set_speaking_callback(self._on_tts_speaking)
 

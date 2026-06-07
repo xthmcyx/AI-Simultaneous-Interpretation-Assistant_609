@@ -179,8 +179,13 @@ class Config:
         return int(self.get("translation.max_tokens", "200"))
 
     @property
+    def tts_engine_type(self) -> str:
+        """Return the TTS engine type: sapi | edge_tts."""
+        return self.get("tts.engine", "sapi")
+
+    @property
     def tts_voice(self) -> str:
-        return self.get("tts.voice", "zh-CN-XiaoxiaoNeural")
+        return self.get("tts.voice", "")
 
     @property
     def tts_enabled(self) -> bool:

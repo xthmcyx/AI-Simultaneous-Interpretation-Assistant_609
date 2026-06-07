@@ -10,6 +10,7 @@ pyaudiowpatch>=0.2.0; sys_platform == "win32"
 websocket-client>=1.8.0
 
 # ASR — Windows SAPI (optional, for offline speech recognition)
+# TTS — Windows SAPI (local offline TTS)
 pywin32>=306; sys_platform == "win32"
 
 # Translation APIs

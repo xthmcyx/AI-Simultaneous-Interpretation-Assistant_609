@@ -257,3 +257,4 @@ dist/
 .vscode/
 *.swp
 *.swo
+.superpowers/

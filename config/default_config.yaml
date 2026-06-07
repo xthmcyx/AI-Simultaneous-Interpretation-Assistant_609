@@ -52,9 +52,9 @@ api:
 # TTS settings
 tts:
   enabled: false
-  engine: edge_tts
-  voice: zh-CN-XiaoxiaoNeural
-  rate: "+10%"  # Slightly faster than normal
+  engine: sapi          # sapi (local, offline) | edge_tts (online, higher quality)
+  voice: ""             # empty = system default; e.g. "Microsoft Huihui" for SAPI or "zh-CN-XiaoxiaoNeural" for Edge TTS
+  rate: "+0%"           # SAPI ignores this (uses integer Rate); Edge TTS uses percentage string
   volume: "+0%"
 
 # Correction settings

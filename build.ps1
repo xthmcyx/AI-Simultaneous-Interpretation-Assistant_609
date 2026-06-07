@@ -1,10 +1,13 @@
 # AI 同声传译助手 — 一键构建脚本
-# 用法: .\build.ps1 [-Clean] [-SkipWhisper] [-WhisperModel <size>] [-Online]
+# 用法:
+#   单版本: .\build.ps1 [-Clean] [-SkipWhisper] [-WhisperModel <size>] [-Online]
+#   双版本: .\build.ps1 -AllVariants [-Clean] [-Online]
 param(
     [switch]$Clean,           # 清理旧的构建产物
     [switch]$SkipWhisper,     # 跳过 faster-whisper 依赖（减小包体积，约 -500MB）
     [string]$WhisperModel = "small",  # Whisper 模型大小: tiny/base/small/medium
-    [switch]$Online           # 允许运行时联网下载（默认：构建"少联网"版本）
+    [switch]$Online,          # 允许运行时联网下载（默认：构建"少联网"版本）
+    [switch]$AllVariants      # 批量构建 base + small 双版本
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,14 +16,47 @@ Set-Location $ScriptDir
 
 $AppName = "AI同声传译助手"
 $AppNameEn = "AI-SIA"
-$Version = "1.0.0"
+$Version = "1.1.0"
+
+# ── AllVariants mode: build base + small sequentially ──────────
+if ($AllVariants) {
+    $models = @("base", "small")
+    $built = @()
+    foreach ($m in $models) {
+        Write-Host ""
+        Write-Host "=" * 60 -ForegroundColor Cyan
+        Write-Host "  构建变体: Whisper-$m" -ForegroundColor Cyan
+        Write-Host "=" * 60 -ForegroundColor Cyan
+        $args = @("-WhisperModel", $m)
+        if ($Clean) { $args += "-Clean" }
+        if ($Online) { $args += "-Online" }
+        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", "$PSCommandPath", $args
+        ) -NoNewWindow -Wait -PassThru
+        if ($proc.ExitCode -ne 0) {
+            Write-Host "  ! $m 变体构建失败 (exit code: $($proc.ExitCode))" -ForegroundColor Red
+        } else {
+            $built += $m
+        }
+    }
+    Write-Host ""
+    Write-Host "=" * 60 -ForegroundColor Green
+    Write-Host "  批量构建完成！产出变体: $($built -join ', ')" -ForegroundColor Green
+    Write-Host "=" * 60 -ForegroundColor Green
+    Write-Host "  输出目录: $(Join-Path $ScriptDir 'dist')" -ForegroundColor White
+    exit 0
+}
+
 $DistDir = Join-Path $ScriptDir "dist"
 $BuildDir = Join-Path $ScriptDir "build"
 
 Write-Host "╔══════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║   AI 同声传译助手 — 打包构建脚本                    ║" -ForegroundColor Cyan
+Write-Host "║   AI 同声传译助手 — 打包构建脚本 v$Version          ║" -ForegroundColor Cyan
 Write-Host "╚══════════════════════════════════════════════════════╝" -ForegroundColor Cyan
-if (-not $Online) {
+if ($AllVariants) {
+    Write-Host "模式: 双版本构建 (base + small)" -ForegroundColor Magenta
+} elseif (-not $Online) {
     Write-Host "模式: 离线优先 — 预置证书、模型等尽量少的运行时下载" -ForegroundColor Magenta
 } else {
     Write-Host "模式: 标准 — 允许运行时联网下载缺失资源" -ForegroundColor DarkGray
@@ -362,7 +398,7 @@ $(
   - SSL 证书: 已预置 ✓
   - Whisper 模型: 已预置 ✓ (models/)
   - 翻译 API: 仍需联网（OpenAI/DeepSeek 等云 API）
-  - TTS 语音: 仍需联网（Edge TTS 在线合成）
+  - TTS 语音: SAPI 离线可用（默认）/ Edge TTS 在线合成（可选）
 "@
     } else { "" }
 )
@@ -412,7 +448,9 @@ Get-ChildItem $ReleaseDir | ForEach-Object {
 Write-Host ""
 Write-Host "  运行时需要的网络:" -ForegroundColor Yellow
 Write-Host "    翻译 API 调用:  需要 （OpenAI / DeepSeek / 智谱 / Anthropic）" -ForegroundColor DarkGray
-Write-Host "    TTS 语音合成:   需要 （Edge TTS 在线）" -ForegroundColor DarkGray
+Write-Host "    自动修正:        需要 （复用翻译 LLM）" -ForegroundColor DarkGray
+Write-Host "    SAPI TTS 语音:   不需要 （Windows 系统内置，离线可用）" -ForegroundColor Green
+Write-Host "    Edge TTS 语音:   需要 （高质量神经网络语音，可选）" -ForegroundColor DarkGray
 if (-not $SkipWhisper) {
     Write-Host "    Whisper 模型:    不需要 （已预置在 models/）" -ForegroundColor Green
 }

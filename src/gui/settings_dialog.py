@@ -278,20 +278,29 @@ class SettingsDialog(QDialog):
         tab = QWidget()
         layout = QFormLayout(tab)
 
-        self.tts_enabled_checkbox = QCheckBox("TTS")
+        self.tts_enabled_checkbox = QCheckBox("启用 TTS")
         layout.addRow(_form_label(""), self.tts_enabled_checkbox)
 
+        self.tts_engine_combo = QComboBox()
+        self.tts_engine_combo.addItems(["sapi", "edge_tts"])
+        self.tts_engine_combo.setToolTip(
+            "sapi: Windows 本地语音合成（离线可用，音质一般）\n"
+            "edge_tts: Microsoft Edge 在线神经网络语音（高质量，需联网）"
+        )
+        layout.addRow(_form_label("TTS Engine:"), self.tts_engine_combo)
+
         self.tts_voice_combo = QComboBox()
+        self.tts_voice_combo.setEditable(True)
+        self.tts_voice_combo.setToolTip(
+            "SAPI 示例: Microsoft Huihui\n"
+            "Edge TTS 示例: zh-CN-XiaoxiaoNeural"
+        )
         self.tts_voice_combo.addItems([
+            "Microsoft Huihui", "Microsoft Zira",
             "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural",
             "zh-CN-YunjianNeural", "zh-CN-XiaoyiNeural", "zh-CN-YunyangNeural",
         ])
         layout.addRow(_form_label("Voice:"), self.tts_voice_combo)
-
-        self.tts_rate_combo = QComboBox()
-        self.tts_rate_combo.addItems(["+20%", "+10%", "+5%", "+0%", "-5%", "-10%"])
-        self.tts_rate_combo.setCurrentText("+10%")
-        layout.addRow(_form_label("Speed:"), self.tts_rate_combo)
 
         return tab
 
@@ -320,7 +329,14 @@ class SettingsDialog(QDialog):
 
         tts_enabled = str(config.get("tts.enabled", "false")).lower() == "true"
         self.tts_enabled_checkbox.setChecked(tts_enabled)
-        self.tts_voice_combo.setCurrentText(config.tts_voice)
+
+        # TTS engine
+        tts_engine = config.get("tts.engine", "sapi")
+        idx = self.tts_engine_combo.findText(tts_engine)
+        if idx >= 0:
+            self.tts_engine_combo.setCurrentIndex(idx)
+
+        self.tts_voice_combo.setEditText(config.tts_voice or "")
 
     def _save_settings(self):
         """Save settings persistently to ~/.ai_sia_config.yaml."""
@@ -358,8 +374,8 @@ class SettingsDialog(QDialog):
             },
             "tts": {
                 "enabled": self.tts_enabled_checkbox.isChecked(),
+                "engine": self.tts_engine_combo.currentText(),
                 "voice": self.tts_voice_combo.currentText(),
-                "rate": self.tts_rate_combo.currentText(),
             },
         }
 
